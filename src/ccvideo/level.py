@@ -67,7 +67,16 @@ def measure(path):
 
 
 def _chain(gain_db, limit_db):
-    return ("volume=%.2fdB,alimiter=limit=%.6f:level=0:attack=0.1:release=50"
+    # attack=5, NEVER 0.1 (1 Dec 2026). A 0.1 ms attack drops the gain within a sample or two on
+    # every peak it catches, and each drop is a step in the waveform: a click. The same limiter in
+    # the narration tool put 34 of them into the Fred Brooks film. Through this chain, +8 dB of
+    # synthetic speech came out with 37 clicks at attack=0.1 and none at attack=5, at the same
+    # loudness and ceiling (tests/test_clicks.py). The look-ahead is the attack, so 5 ms still
+    # catches every peak.
+    # latency=1, ALWAYS with attack=5: the look-ahead otherwise DELAYS the audio by the attack
+    # (5 ms), which shifts every word against the picture and broke test_remove_range. latency=1
+    # makes alimiter compensate the delay, so the output stays sample-aligned with the input.
+    return ("volume=%.2fdB,alimiter=limit=%.6f:level=0:attack=5:release=50:latency=1"
             % (gain_db, 10.0 ** (limit_db / 20.0)))
 
 

@@ -39,6 +39,7 @@ def main(argv=None):
     _add_edit(sub)
     _add_remove_range(sub)
     _add_qa(sub)
+    _add_clicks(sub)
     _add_sheet(sub)
     _add_illustrate(sub)
     _add_image(sub)
@@ -530,6 +531,19 @@ def _qa(args):
         print("NOT CLEARED: %s did not run, so nothing here covers what they check."
               % ", ".join(r["check"] for r in skips))
     return 1 if fails else 0
+
+
+def _add_clicks(sub):
+    p = sub.add_parser("clicks", help="list every click in a file's audio (the qa CLICK check, "
+                                      "and what narrate and the voice judge call)")
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true", help="one JSON object, for other tools")
+    p.set_defaults(run=_clicks)
+
+
+def _clicks(args):
+    from .clicks import main
+    return main(args.file, args.json)
 
 
 def _add_sheet(sub):

@@ -269,6 +269,24 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
            "%.1f LUFS against %g +/-%g, true peak %s dBTP against a %g ceiling, silences over "
            "2.5s: %s" % (lufs, want, band, peak, ceiling, quiet or "none"))
 
+    # CLICK - no step in the waveform that the sound around it does not explain (see clicks.py).
+    # Loudness, true peak and the hear-back all pass a file full of ticks: a click is too short
+    # to move any of them. The Fred Brooks film shipped on 1 Dec 2026 with 22 of them. A file
+    # whose audio could not be decoded FAILS here; it never reads as "no clicks".
+    if shape["audio"]:
+        from .. import clicks
+        try:
+            found, listened = clicks.in_file(video)
+        except RuntimeError as e:
+            record("CLICK", False, "could not listen for clicks: %s" % e)
+        else:
+            record("CLICK", not found,
+                   ("%d click(s) at %s" % (len(found), clicks.describe(found))) if found else
+                   "no clicks in %.1fs of audio (a click is a bend %gx its surroundings)"
+                   % (listened, clicks.RATIO))
+    else:
+        record("CLICK", False, "no audio stream to listen to")
+
     # SPEECH - the hear-back. This is the check that matters.
     if not speech:
         skip("SPEECH", "not run. Nothing else here proves the audio is present, correct "

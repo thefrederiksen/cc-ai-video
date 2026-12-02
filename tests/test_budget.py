@@ -7,8 +7,42 @@ import sys
 from ccvideo import budget
 
 
-def test_cores_is_half_the_machine():
-    assert budget.cores() == max(1, (os.cpu_count() or 2) // 2)
+def test_cores_is_half_of_what_this_process_may_run_on():
+    assert budget.cores() == max(1, budget.available() // 2)
+    assert budget.available() <= (os.cpu_count() or 2)
+
+
+def test_affinity_limits_the_cores_not_the_host_count():
+    """taskset / a container's cpuset: os.cpu_count() still says the host's number."""
+    if not hasattr(os, "sched_getaffinity"):
+        return
+    allowed = sorted(os.sched_getaffinity(0))
+    if len(allowed) < 2:
+        return
+    code = ("import os; os.sched_setaffinity(0, %r); from ccvideo import budget; "
+            "print(budget.available(), budget.cores())" % allowed[:2])
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["2", "1"]
+
+
+def test_a_container_cpu_cap_is_read_from_cgroup_v2(tmp_path):
+    (tmp_path / "cpu.max").write_text("250000 100000\n")       # 2.5 CPUs
+    assert budget._cgroup_cpus(str(tmp_path)) == 3
+    (tmp_path / "cpu.max").write_text("max 100000\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+
+
+def test_a_container_cpu_cap_is_read_from_cgroup_v1(tmp_path):
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text("800000\n")
+    (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
+    assert budget._cgroup_cpus(str(tmp_path)) == 8
+    (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text("-1\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+
+
+def test_no_cgroup_files_means_no_cap(tmp_path):
+    assert budget._cgroup_cpus(str(tmp_path)) is None
 
 
 def test_workers_are_capped_at_half_the_cores(capsys):

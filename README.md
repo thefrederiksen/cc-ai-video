@@ -33,7 +33,10 @@ ccvideo move take.mp4 --out shot.mp4 --seconds 6 --from 35.3 --to 47.3 --zoom 1:
 
 Drawn at sub-pixel precision and eased at both ends. ffmpeg's `zoompan` snaps the picture to
 whole pixels, so a slow move stops and jumps and the video shakes; `ccvideo qa` fails that
-(STEADY). `ccvideo --version` prints the installed version.
+(STEADY). It also fails a file whose audio has a click - a step in the waveform the sound
+around it does not explain - and names the time (CLICK); `ccvideo clicks FILE` lists them, and
+is what narration tools call so a narration and its film are held to the one detector.
+`ccvideo --version` prints the installed version.
 
 ## Generate a narrated video
 
