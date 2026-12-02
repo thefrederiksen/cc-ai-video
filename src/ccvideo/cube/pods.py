@@ -19,6 +19,7 @@ The RunPod key arrives as RUNPOD_API_KEY: run under `cc-secrets run runpod-api-k
 """
 import json
 import os
+import shlex
 import subprocess
 import time
 import urllib.request
@@ -175,9 +176,18 @@ def on_pod(pod, command, timeout=300):
     return r.returncode, (r.stdout + r.stderr)
 
 
+def detached(command, log):
+    """The shell line that runs `command` in the background on the pod, logging to `log`.
+
+    SINGLE quotes (shlex), never double. Inside double quotes the pod's login shell expands `$?`
+    before `bash -c` ever runs, so "...; echo CUBE-EXIT $?" printed the exit of the line BEFORE it -
+    always 0. On 2 Dec 2026 that read a FAILED gate as a pass and brought the film home."""
+    return "nohup bash -c %s > %s 2>&1 < /dev/null &" % (shlex.quote(command), shlex.quote(log))
+
+
 def start_on_pod(pod, command, log):
     """Start a long command ON the pod and return at once. The pod's lifetime still bounds it."""
-    code, out = on_pod(pod, "nohup bash -c %s > %s 2>&1 < /dev/null &" % (json.dumps(command), log), timeout=60)
+    code, out = on_pod(pod, detached(command, log), timeout=60)
     if code:
         raise RuntimeError("could not start on %s: %s" % (pod["name"], out[-300:]))
 

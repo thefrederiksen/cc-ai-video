@@ -83,7 +83,10 @@ PROFILES = {
         "crf": "14",
         "preset": "slow",
         "tune": None,
-        "audio_kbps": "192k",
+        # 256k, not 192k (2 Dec 2026). ffmpeg's AAC at 192k both ADDED a click to a clean narration
+        # (AI News 2 Dec, 2:17.18, 51x) and HID real ones (23 of a narration's 27). At 256k, four
+        # narrations came through with no click added and the real ones still there for the gate.
+        "audio_kbps": "256k",
         "sample_rate": "48000",
         "channels": "2",
     },

@@ -157,3 +157,25 @@ def test_ccvideo_takes_every_core_only_inside_the_cube(monkeypatch):
     assert budget.cores() == 5
     monkeypatch.setenv("CCVIDEO_WHOLE_MACHINE", "1")
     assert budget.cores() == 10
+
+
+def test_a_failing_step_on_the_pod_reports_its_own_failure(tmp_path):
+    """The detached line is run by a login shell first (ssh), then by bash -c. Here a local shell
+    plays the pod: the exit the log ends on must be the STEP's, not the shell's previous line's."""
+    log = tmp_path / "step.log"
+    line = pods.detached("false; echo CUBE-EXIT $?", str(log))
+    subprocess.run(["bash", "-c", "true; " + line.replace("&", "") ], check=True)
+    assert log.read_text().strip().splitlines()[-1] == "CUBE-EXIT 1"
+
+
+def test_a_film_that_failed_the_gate_is_never_brought_home(tmp_path, monkeypatch):
+    fetched, ended = [], []
+    pod = {"id": "j", "name": "cube-t-1-life60", "rate": 0.3, "t0": 0, "status": "joining"}
+    st = {"job": "t", "joiner": "j", "pods": [pod], "out": "t.mp4", "phase": "join"}
+    monkeypatch.setattr(pods, "on_pod", lambda p, c, timeout=0: (0, "GATE FAIL\nCUBE-EXIT 1\n"))
+    monkeypatch.setattr(pods, "scp", lambda p, src, dst, up: fetched.append(str(src)))
+    monkeypatch.setattr(submit, "end_pod", lambda s, p, why: ended.append(why))
+    submit.check_join(st, tmp_path)
+    assert st["phase"] == "failed" and ended == ["failed"]
+    assert not any(f.endswith("t.mp4") for f in fetched)
+    assert any(f.endswith("qa.txt") for f in fetched)
