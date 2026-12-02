@@ -40,6 +40,7 @@ def main(argv=None):
     _add_remove_range(sub)
     _add_qa(sub)
     _add_clicks(sub)
+    _add_cube(sub)
     _add_sheet(sub)
     _add_illustrate(sub)
     _add_image(sub)
@@ -545,6 +546,45 @@ def _clicks(args):
     from .clicks import main
     return main(args.file, args.json)
 
+
+
+def _add_cube(sub):
+    p = sub.add_parser("cube", help="render a job folder in the video cube on rented pods; the film comes "
+                                    "home only if it passed the full gate")
+    cs = p.add_subparsers(dest="cube_command", required=True)
+    s = cs.add_parser("submit", help="start or carry on a job: run it again until it prints DONE (exit 0) "
+                                     "or NOT DONE (exit 1); exit 3 means it is still working")
+    s.add_argument("job")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["submit"]).submit(a.job))
+    s = cs.add_parser("status", help="where a submitted job has got to")
+    s.add_argument("job")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["status"]).status(a.job))
+    s = cs.add_parser("stop", help="terminate every pod of a job now")
+    s.add_argument("job")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["stop"]).stop(a.job))
+    s = cs.add_parser("check", help="check a job folder without renting anything")
+    s.add_argument("job")
+    s.set_defaults(run=_cube_check)
+    s = cs.add_parser("capture", help="INSIDE THE CUBE: capture pieces FIRST..LAST of a job")
+    s.add_argument("job")
+    s.add_argument("first", type=int)
+    s.add_argument("last", type=int)
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.inside", fromlist=["capture"]).capture(
+        a.job, a.first, a.last))
+    s = cs.add_parser("join", help="INSIDE THE CUBE: join every piece, level the narration once, run the gate")
+    s.add_argument("job")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.inside", fromlist=["join"]).join(a.job))
+
+
+def _cube_check(args):
+    from .cube.job import load, bounds
+    from .shell import probe
+    folder, job = load(args.job)
+    total = probe(folder / job["narration"])["duration"]
+    print("OK %s: %s, %.1f s in %d pieces of %gs, target %s, script %s"
+          % (folder, job["kind"], total, len(bounds(total, float(job["piece_seconds"]))),
+             float(job["piece_seconds"]), job["target"], job["script"]))
+    return 0
 
 def _add_sheet(sub):
     p = sub.add_parser("sheet", help="a labelled contact sheet, so frames get read")

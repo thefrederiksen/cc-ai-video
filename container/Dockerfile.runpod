@@ -1,0 +1,13 @@
+# The video cube, RunPod variant (linux/amd64). Adds on top of the base image:
+#  - CUDA 12 cuBLAS + cuDNN 9 from pip, so faster-whisper (CTranslate2) can use an NVIDIA GPU
+#  - an ssh server, started only when RunPod passes PUBLIC_KEY, which `ccvideo cube submit` drives
+#  - CCVIDEO_WHOLE_MACHINE=1: a rented pod runs one job, so ccvideo may use every core (budget.py)
+ARG BASE=video-cube:base
+FROM ${BASE}
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd \
+    && pip install --no-cache-dir "nvidia-cublas-cu12" "nvidia-cudnn-cu12==9.*"
+ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib
+ENV CCVIDEO_WHOLE_MACHINE=1
+COPY start.sh /opt/bench/start.sh
+ENTRYPOINT ["/bin/bash", "/opt/bench/start.sh"]
