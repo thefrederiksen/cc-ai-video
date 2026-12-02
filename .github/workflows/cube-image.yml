@@ -1,0 +1,69 @@
+# Builds the video cube's images on a GitHub runner and publishes them as ghcr.io/<owner>/ccvideo-cube.
+# Never on our own machines: the image is 13 GB and a build on devlinux filled its disk (2 Dec 2026).
+# Public on purpose (owner, 2 Dec 2026): everything in it is public already - this repository, ffmpeg,
+# Chromium, the open whisper models - and RunPod keys arrive only when a pod is rented.
+#   push to main          -> :<commit>, :<commit>-runpod, and :latest, :latest-runpod (what `ccvideo cube` rents)
+#   pull request          -> :<commit>, :<commit>-runpod only, to test a change before it merges
+name: Cube image
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "container/**", "pyproject.toml", ".github/workflows/cube-image.yml"]
+  pull_request:
+    paths: ["src/**", "container/**", "pyproject.toml", ".github/workflows/cube-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cube-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Free disk (the image is about 13 GB unpacked)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/local/.ghcup
+          docker system prune -af >/dev/null
+          df -h /
+
+      - name: Whisper models
+        run: |
+          python3 -m pip install --quiet "huggingface_hub>=0.23"
+          python3 - <<'PY'
+          from huggingface_hub import snapshot_download
+          for m in ("Systran/faster-whisper-base.en", "Systran/faster-whisper-large-v3"):
+              snapshot_download(m, cache_dir="/tmp/hf")
+          PY
+
+      - name: Build and push
+        env:
+          HF_HUB_CACHE: /tmp/hf
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          C=$(git rev-parse --short=7 HEAD)
+          MOVE=""
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then MOVE=latest; fi
+          container/build.sh "$C" "ghcr.io/${{ github.repository_owner }}" "$MOVE"
+          df -h /
+
+      - name: The image carries the gate
+        run: |
+          C=$(git rev-parse --short=7 HEAD)
+          I="ghcr.io/${{ github.repository_owner }}/ccvideo-cube:$C-runpod"
+          docker run --rm --entrypoint ccvideo "$I" cube --help
+          docker run --rm --entrypoint ccvideo "$I" clicks --help
+          docker run --rm --entrypoint python "$I" -c "from ccvideo import budget, targets; assert budget.cores() == budget.available(); assert targets.target('youtube-master')['encode']['audio_kbps'] == '256k'; print('ok')"

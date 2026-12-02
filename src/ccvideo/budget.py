@@ -69,7 +69,13 @@ def _cgroup_cpus(root="/sys/fs/cgroup"):
 
 
 def cores():
-    """The cores this library may use: half the cores it may run on, at least one."""
+    """The cores this library may use: half the cores it may run on, at least one.
+
+    Inside the video cube (CCVIDEO_WHOLE_MACHINE=1, set ONLY by the cube's image) it is every core:
+    a rented pod runs one job and nothing else, so half of it would be half the money for nothing.
+    The half-the-cores rule protects the owner's workstation; the variable is never set there."""
+    if os.environ.get("CCVIDEO_WHOLE_MACHINE") == "1":
+        return available()
     return max(1, available() // 2)
 
 
