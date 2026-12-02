@@ -41,7 +41,10 @@ def available():
 
 
 def _cgroup_cpus(root="/sys/fs/cgroup"):
-    """The container's CPU cap in whole CPUs (rounded up), or None when it has none."""
+    """The container's CPU cap in whole CPUs (rounded up), or None when it has none.
+
+    A cap file that cannot be read or does not parse means no cap is KNOWN, so None: the
+    affinity still limits, and no ccvideo command is stopped by a sysfs oddity."""
     import math
     try:
         with open(os.path.join(root, "cpu.max")) as f:           # cgroup v2: "<quota> <period>"
@@ -50,17 +53,19 @@ def _cgroup_cpus(root="/sys/fs/cgroup"):
             return None
         return max(1, math.ceil(int(quota) / int(period)))
     except FileNotFoundError:
-        pass
+        pass                                                      # not v2: try v1
+    except (OSError, ValueError, ZeroDivisionError):
+        return None
     try:                                                          # cgroup v1
         with open(os.path.join(root, "cpu", "cpu.cfs_quota_us")) as f:
             quota = int(f.read())
         with open(os.path.join(root, "cpu", "cpu.cfs_period_us")) as f:
             period = int(f.read())
-    except FileNotFoundError:
+        if quota <= 0:
+            return None
+        return max(1, math.ceil(quota / period))
+    except (OSError, ValueError, ZeroDivisionError):
         return None
-    if quota <= 0:
-        return None
-    return max(1, math.ceil(quota / period))
 
 
 def cores():
