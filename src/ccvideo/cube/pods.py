@@ -27,8 +27,10 @@ from pathlib import Path
 
 DAILY_CAP = float(os.environ.get("CCVIDEO_CUBE_DAILY_CAP", "10.00"))
 PREFIX = "cube-"
-IMAGE = os.environ.get("CCVIDEO_CUBE_IMAGE", "ghcr.io/thefrederiksen/video-service-research:b0b6871-runpod")
-REGISTRY_AUTH = os.environ.get("CCVIDEO_CUBE_REGISTRY_AUTH", "cmx4vtedw00177pulu2uxsfwd")
+# main's latest build (.github/workflows/cube-image.yml). The image is public: everything in it is public
+# already (this repository, ffmpeg, Chromium, the open whisper models) and keys arrive only at rent time.
+IMAGE = os.environ.get("CCVIDEO_CUBE_IMAGE", "ghcr.io/thefrederiksen/ccvideo-cube:latest-runpod")
+REGISTRY_AUTH = os.environ.get("CCVIDEO_CUBE_REGISTRY_AUTH", "")
 SSH_KEY = os.environ.get("CCVIDEO_CUBE_SSH_KEY", str(Path.home() / ".ssh" / "runpod_ed25519"))
 LEDGER = Path(os.environ.get("CCVIDEO_CUBE_LEDGER", str(Path.home() / ".ccvideo" / "cube-ledger.json")))
 # Tried in order until one rents. Capture is processor work, so cores matter more than the GPU; the
@@ -124,11 +126,12 @@ def rent(job, n, lifetime_min):
         # PUBLIC_KEY explicitly: once we pass our own env list, RunPod does not add the account's key
         # (1 Dec 2026: a pod refused every ssh login for 15 minutes).
         q = ('mutation { podFindAndDeployOnDemand(input:{ cloudType: %s, gpuCount: 1, gpuTypeId: "%s", '
-             'minVcpuCount: %d, name: "%s", imageName: "%s", containerRegistryAuthId: "%s", '
+             'minVcpuCount: %d, name: "%s", imageName: "%s", %s'
              'env: [{key: "BENCH_LIFETIME_MIN", value: "%d"}, {key: "PUBLIC_KEY", value: "%s"}], '
              'containerDiskInGb: 60, volumeInGb: 0, ports: "22/tcp", supportPublicIp: true }) '
              '{ id costPerHr machine { gpuDisplayName location } } }'
-             % (cloud, gpu, MIN_VCPU, name, IMAGE, REGISTRY_AUTH, lifetime_min, pub))
+             % (cloud, gpu, MIN_VCPU, name, IMAGE,
+                ('containerRegistryAuthId: "%s", ' % REGISTRY_AUTH) if REGISTRY_AUTH else "", lifetime_min, pub))
         try:
             pod = gql(q)["podFindAndDeployOnDemand"]
         except RuntimeError as e:

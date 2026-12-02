@@ -30,6 +30,6 @@ COPY models /models
 RUN HF_HUB_OFFLINE=1 python -c "from faster_whisper import WhisperModel as W; W('base.en', device='cpu', compute_type='int8'); W('large-v3', device='cpu', compute_type='int8'); print('models load')"
 ENV HF_HUB_OFFLINE=1
 
-LABEL org.opencontainers.image.title="video-cube" ccvideo.commit="$CCVIDEO_COMMIT"
+LABEL org.opencontainers.image.title="ccvideo-cube" org.opencontainers.image.source="https://github.com/thefrederiksen/cc-ai-video" ccvideo.commit="$CCVIDEO_COMMIT"
 WORKDIR /job
 ENTRYPOINT ["ccvideo"]
