@@ -1,6 +1,6 @@
 [project]
 name = "cc-ai-video"
-version = "0.2.1"
+version = "0.2.2"
 description = "Make AI videos, and cut real footage together. One library, one CLI, one Claude Code skill."
 readme = "README.md"
 license = { file = "LICENSE" }

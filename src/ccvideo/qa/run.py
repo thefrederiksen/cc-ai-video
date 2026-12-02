@@ -271,7 +271,7 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
 
     # CLICK - no step in the waveform that the sound around it does not explain (see clicks.py).
     # Loudness, true peak and the hear-back all pass a file full of ticks: a click is too short
-    # to move any of them. The Fred Brooks film shipped on 1 Dec 2026 with 22 of them. A file
+    # to move any of them. The Fred Brooks film shipped on 1 Dec 2026 with 34 of them. A file
     # whose audio could not be decoded FAILS here; it never reads as "no clicks".
     if shape["audio"]:
         from .. import clicks

@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from ccvideo import budget
 
 
@@ -15,10 +17,10 @@ def test_cores_is_half_of_what_this_process_may_run_on():
 def test_affinity_limits_the_cores_not_the_host_count():
     """taskset / a container's cpuset: os.cpu_count() still says the host's number."""
     if not hasattr(os, "sched_getaffinity"):
-        return
+        pytest.skip("this platform has no sched_getaffinity")
     allowed = sorted(os.sched_getaffinity(0))
     if len(allowed) < 2:
-        return
+        pytest.skip("this process may run on one core only")
     code = ("import os; os.sched_setaffinity(0, %r); from ccvideo import budget; "
             "print(budget.available(), budget.cores())" % allowed[:2])
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
@@ -38,6 +40,23 @@ def test_a_container_cpu_cap_is_read_from_cgroup_v1(tmp_path):
     (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
     assert budget._cgroup_cpus(str(tmp_path)) == 8
     (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text("-1\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+
+
+def test_a_cap_file_that_does_not_parse_means_no_known_cap(tmp_path):
+    (tmp_path / "cpu.max").write_text("garbage\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+    (tmp_path / "cpu.max").write_text("100000 0\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+    (tmp_path / "cpu.max").unlink()
+    (tmp_path / "cpu").mkdir()
+    (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text("lots\n")
+    (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
+    assert budget._cgroup_cpus(str(tmp_path)) is None
+
+
+def test_an_unreadable_cap_file_means_no_known_cap(tmp_path):
+    (tmp_path / "cpu.max").mkdir()           # opening a directory raises IsADirectoryError (an OSError)
     assert budget._cgroup_cpus(str(tmp_path)) is None
 
 
