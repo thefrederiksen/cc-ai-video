@@ -168,3 +168,18 @@ def test_the_old_0_1_ms_limiter_clicks_on_the_same_audio():
     from ccvideo.level import _chain
     chain = _chain(8.0, -2.7).replace("attack=5:", "attack=0.1:")
     assert len(clicks.in_samples(_through(chain, speech_like(seconds=20)))) >= 10
+
+
+def test_the_levelling_limiter_does_not_delay_the_audio():
+    """latency=1 keeps the look-ahead from shifting the audio 5 ms against the picture.
+
+    Without it alimiter delays its output by the attack (240 samples at 48 kHz) and every cut
+    made on word timings lands late; test_remove_range caught it (1 Dec 2026).
+    """
+    from ccvideo.level import _chain
+    chain = _chain(0.0, -1.0)
+    assert ":latency=1" in chain
+    x = np.zeros(SR, dtype=np.float32)
+    x[SR // 2] = 0.5  # one impulse well under the ceiling
+    y = _through(chain, x)
+    assert int(np.argmax(np.abs(y))) == SR // 2
