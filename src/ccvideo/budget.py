@@ -23,9 +23,49 @@ NICENESS = 10               # POSIX
 _lowered = False
 
 
+def available():
+    """The logical cores this process may actually run on.
+
+    NOT os.cpu_count(): that is the HOST's count, and inside a container or under taskset it
+    is wrong. On a RunPod pod (1 Dec 2026) it said 64 while the pod was allotted a share of
+    them, so remove-range gave x264 32 threads and its peak memory went from under 1 GB to
+    1.2 GB (test_ten_minutes_of_1080p_stays_under_one_gigabyte). The answer is the CPUs this
+    process is allowed on (its affinity) and, if the container caps CPU time (cgroup v2
+    cpu.max, or v1 cfs quota), no more than that cap rounded up.
+    """
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2)
+    quota = _cgroup_cpus()
+    if quota is not None:
+        n = min(n, quota)
+    return max(1, n)
+
+
+def _cgroup_cpus(root="/sys/fs/cgroup"):
+    """The container's CPU cap in whole CPUs (rounded up), or None when it has none."""
+    import math
+    try:
+        with open(os.path.join(root, "cpu.max")) as f:           # cgroup v2: "<quota> <period>"
+            quota, period = f.read().split()[:2]
+        if quota == "max":
+            return None
+        return max(1, math.ceil(int(quota) / int(period)))
+    except FileNotFoundError:
+        pass
+    try:                                                          # cgroup v1
+        with open(os.path.join(root, "cpu", "cpu.cfs_quota_us")) as f:
+            quota = int(f.read())
+        with open(os.path.join(root, "cpu", "cpu.cfs_period_us")) as f:
+            period = int(f.read())
+    except FileNotFoundError:
+        return None
+    if quota <= 0:
+        return None
+    return max(1, math.ceil(quota / period))
+
+
 def cores():
-    """The cores this library may use: half the machine's logical cores, at least one."""
-    return max(1, (os.cpu_count() or 2) // 2)
+    """The cores this library may use: half the cores it may run on, at least one."""
+    return max(1, available() // 2)
 
 
 def workers(requested):
@@ -34,7 +74,7 @@ def workers(requested):
     wanted = max(1, int(requested or 1))
     if wanted > allowed:
         print("  --workers %d capped at %d: this library never uses more than half the %d "
-              "cores" % (wanted, allowed, os.cpu_count() or 2), flush=True)
+              "cores" % (wanted, allowed, available()), flush=True)
     return min(wanted, allowed)
 
 
