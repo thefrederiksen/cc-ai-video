@@ -23,6 +23,7 @@ this module changed nothing.
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from PIL import Image
@@ -317,17 +318,12 @@ def assemble(script, shots_dir, out_path, brand, target, voice, build,
         if on_segment:
             on_segment(segment, seconds, label, synthesised)
 
-    listing = build.segments / ("concat-%s.txt" % stem)
-    with open(listing, "w", encoding="utf-8") as fh:
-        for segment in script.segments:
-            piece = build.segments / ("seg-%s-%s.mp4" % (stem, segment.id))
-            fh.write("file '%s'\n" % str(piece).replace("\\", "/"))
-
+    pieces = [build.segments / ("seg-%s-%s.mp4" % (stem, segment.id))
+              for segment in script.segments]
     chapters = write_chapters(script.segments, timings,
                               build.segments / ("chapters-%s.txt" % stem))
     joined = build.segments / ("joined-%s.mp4" % stem)
-    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
-         "-i", str(listing), "-c", "copy", str(joined)])
+    join_segments(pieces, build.segments / ("concat-%s.txt" % stem), joined, target["encode"])
     if not captions:
         run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(joined), "-i", str(chapters),
              "-map_metadata", "1", "-c", "copy", "-metadata", "title=%s" % script.title,
@@ -344,6 +340,65 @@ def assemble(script, shots_dir, out_path, brand, target, voice, build,
         + ["-c:a", "copy", "-metadata", "title=%s" % script.title,
            "-movflags", "+faststart", str(out_path)])
     return timings, duration(out_path)
+
+
+AUDIT_RATE = 8000
+
+
+def audio_sample_seconds(path):
+    """How long the audio really plays when decoded the way a transcoder decodes it: every
+    sample, one after the other, ignoring the container's timestamps. A player that follows
+    timestamps and a transcoder that follows samples disagree when this differs from the
+    picture's length, so this is the number that has to match it. (Packet durations do not
+    show the defect: they already follow the timeline.)"""
+    cmd = ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+           "-ac", "1", "-ar", str(AUDIT_RATE), "-f", "s16le", "-"]
+    p = subprocess.run(cmd, capture_output=True)
+    if p.returncode != 0:
+        raise SystemExit("could not decode the audio of %s: %s"
+                         % (path, p.stderr.decode("utf-8", "replace").strip()))
+    return len(p.stdout) / 2.0 / AUDIT_RATE
+
+
+def join_segments(pieces, listing, joined, encode):
+    """Join the segment files into one: the picture by stream copy, the sound RE-ENCODED.
+
+    Never copy the sound across the seams. Every segment's AAC stream carries encoder priming
+    (1024 samples) that a stream copy keeps, so the joined audio holds more samples than its
+    timeline: about 0.9 s too many over 28 segments. A player that follows timestamps stays in
+    sync, but a transcoder that follows samples - LinkedIn and YouTube re-encode every upload -
+    puts the voice further behind the picture and the burned captions at every seam. Decoding
+    through the concat filter drops the priming (the same defect `narrate.join` fixed for mp3).
+
+    The result is asserted: the audio's samples must add up to the picture's length.
+    """
+    pieces = [Path(p) for p in pieces]
+    with open(listing, "w", encoding="utf-8") as fh:
+        for piece in pieces:
+            fh.write("file '%s'\n" % str(piece).replace("\\", "/"))
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
+    for piece in pieces:
+        cmd += ["-i", str(piece)]
+    # Each piece's sound is cut (or padded with silence) to its OWN picture's length, so the
+    # last AAC frame's padding cannot accumulate across the seams either.
+    lengths = [duration(p) for p in pieces]
+    fitted = ";".join("[%d:a]apad,atrim=0:%.6f,asetpts=PTS-STARTPTS[s%d]" % (i + 1, length, i)
+                      for i, length in enumerate(lengths))
+    sound = "".join("[s%d]" % i for i in range(len(pieces)))
+    cmd += ["-filter_complex", "%s;%sconcat=n=%d:v=0:a=1[a]" % (fitted, sound, len(pieces)),
+            "-map", "0:v", "-map", "[a]", "-c:v", "copy"]
+    cmd += targets.audio_args(encode) + [str(joined)]
+    run(cmd)
+
+    picture = sum(lengths)
+    heard = audio_sample_seconds(joined)
+    drift = abs(heard - picture)
+    if drift > 0.1:
+        raise SystemExit(
+            "joined audio holds %.3fs of samples but the %d segments run %.3fs (drift %.3fs). "
+            "A transcoder that follows samples would put the voice that far off the picture."
+            % (heard, len(pieces), picture, drift))
+    return joined
 
 
 def write_captions(segment_words, total, target, ass_path, srt_path):
