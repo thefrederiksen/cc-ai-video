@@ -63,7 +63,11 @@ PROFILES = {
         "crf": "26",
         "preset": "slow",
         "tune": None,
-        "audio_kbps": "72k",
+        # The narration is the whole point of a narrated video, so it is never starved. At 72k mono
+        # two AAC generations (segment, then the join) left the 4-16 kHz band only ~4 dB above the
+        # codec's own noise: every s, t and breath came out as static, and the owner heard it.
+        # At 192k the same band is 27-29 dB clean (measured on a real narration, 25 Nov 2026).
+        "audio_kbps": "192k",
         "sample_rate": "44100",
         "channels": "1",
     },
