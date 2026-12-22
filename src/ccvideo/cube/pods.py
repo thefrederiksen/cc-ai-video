@@ -41,6 +41,8 @@ OFFERS = [
     ("SECURE", "NVIDIA GeForce RTX 4090", 0.89),
     ("SECURE", "NVIDIA RTX A5000", 0.40),
 ]
+# How RunPod says it has none of an offer free, in lower case. Any other error is a real one.
+NO_STOCK = ("no longer any instances available", "not available", "no instances", "supply_constraint")
 MIN_VCPU = int(os.environ.get("CCVIDEO_CUBE_MIN_VCPU", "8"))
 SSH_OPTS = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
             "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30"]
@@ -135,7 +137,7 @@ def rent(job, n, lifetime_min):
         try:
             pod = gql(q)["podFindAndDeployOnDemand"]
         except RuntimeError as e:
-            if "no longer any instances available" in str(e) or "not available" in str(e).lower():
+            if any(w in str(e).lower() for w in NO_STOCK):
                 continue
             raise
         if pod:

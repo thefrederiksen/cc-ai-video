@@ -93,7 +93,8 @@ class FakeRunPod:
 
 
 @pytest.fixture
-def account(tmp_path, monkeypatch):
+def account(tmp_path_factory, monkeypatch):
+    tmp_path = tmp_path_factory.mktemp("account")     # beside the job folder, never in it
     monkeypatch.setattr(pods, "LEDGER", tmp_path / "ledger.json")
     key = tmp_path / "id"
     (tmp_path / "id.pub").write_text("ssh-ed25519 AAAA test")
@@ -179,3 +180,139 @@ def test_a_film_that_failed_the_gate_is_never_brought_home(tmp_path, monkeypatch
     assert st["phase"] == "failed" and ended == ["failed"]
     assert not any(f.endswith("t.mp4") for f in fetched)
     assert any(f.endswith("qa.txt") for f in fetched)
+
+
+# ---- no free GPU, and trying again ----------------------------------------------------------------
+
+@pytest.fixture
+def clock(monkeypatch):
+    """time.time and time.sleep of the front door, with no real waiting."""
+    class Clock:
+        t = 1_000_000.0
+        slept = []
+
+        def time(self):
+            return self.t
+
+        def sleep(self, s):
+            self.slept.append(s)
+            self.t += s
+    c = Clock()
+    c.slept = []
+    monkeypatch.setattr(submit.time, "time", c.time)
+    monkeypatch.setattr(submit.time, "sleep", c.sleep)
+    return c
+
+
+@pytest.fixture
+def working(account, monkeypatch, folder):
+    """RunPod and its pods played by stand-ins: a rented pod is ready at once and captures at once."""
+    def install(fake, gate=0):
+        account(fake)
+        monkeypatch.setattr(pods, "reach", lambda pod: pod.setdefault("ready_s", 1) == 1)
+        monkeypatch.setattr(pods, "send_folder", lambda *a, **k: None)
+        monkeypatch.setattr(pods, "start_on_pod", lambda *a, **k: None)
+        monkeypatch.setattr(pods, "on_pod", lambda pod, c, timeout=0: (
+            0, "" if c.startswith(("ls", "mkdir")) else "CUBE-EXIT %d" % (gate if "join.log" in c else 0)))
+        monkeypatch.setattr(pods, "scp", lambda pod, src, dst, up: None if up else dst.write_text("x"))
+        return fake
+    return install
+
+
+def state(folder):
+    return json.loads(submit.state_path(folder).read_text())
+
+
+def test_no_free_gpu_is_a_visible_bounded_wait_and_never_a_failed_job(working, clock, folder, capsys):
+    """22 Dec 2026: three answers of "none free" in 45 seconds marked the job failed for good."""
+    fake = working(FakeRunPod(free=False))
+    rewrite(folder, gpu_wait_minutes=20)
+    codes = [submit.submit(folder) for _ in range(3)]
+    assert codes == [submit.PARTIAL, submit.PARTIAL, submit.NO_GPU]
+    said = capsys.readouterr().out
+    assert "NO FREE GPU at RunPod: waited 0:00 of at most 20 min" in said
+    assert "has not failed; run the same command again" in said
+    assert 19 * 60 <= sum(clock.slept) <= 21 * 60
+    assert state(folder)["phase"] == "capture" and fake.terminated == []
+
+
+def test_the_same_command_after_a_wait_ran_out_waits_again_and_renders_when_a_gpu_is_free(working, clock, folder):
+    fake = working(FakeRunPod(free=False))
+    rewrite(folder, gpu_wait_minutes=1)
+    assert submit.submit(folder) == submit.NO_GPU
+    fake.free = True
+    assert submit.submit(folder) == 0
+    assert (folder / "t.mp4").exists() and state(folder)["phase"] == "passed"
+
+
+def test_a_gpu_that_comes_free_during_the_wait_is_taken_and_the_wait_starts_at_zero_again(working, clock, folder):
+    fake = working(FakeRunPod(free=False))
+    real = clock.sleep
+
+    def sleep(s):
+        real(s)
+        fake.free = len(clock.slept) >= 5
+    submit.time.sleep = sleep
+    assert submit.submit(folder) == 0
+    assert state(folder)["gpu_waited"] == 0
+
+
+def test_an_error_that_is_not_about_stock_is_raised_not_waited_for(working, clock, folder, monkeypatch):
+    working(FakeRunPod())
+
+    def broken(query):
+        if query.startswith("{ myself"):
+            return {"myself": {"pods": []}}
+        raise RuntimeError("RunPod API error: Unauthorized")
+    monkeypatch.setattr(pods, "gql", broken)
+    with pytest.raises(RuntimeError, match="Unauthorized"):
+        submit.submit(folder)
+    assert clock.slept == []
+
+
+def test_pods_that_never_start_stop_the_job_after_three_and_a_retry_needs_no_hand_on_the_state(
+        working, clock, folder, monkeypatch, capsys):
+    working(FakeRunPod())
+    rewrite(folder, pods=1)
+    monkeypatch.setattr(pods, "reach", lambda pod: False)
+    codes = []
+    while not codes or codes[-1] == submit.PARTIAL:
+        codes.append(submit.submit(folder))
+        assert len(codes) < 20
+    assert codes[-1] == 1 and state(folder)["duds"] == 3
+    assert "3 pods were rented and never started" in capsys.readouterr().out
+    assert submit.submit(folder) == 1, "without --retry a failed job stays failed: it never spends by itself"
+    monkeypatch.setattr(pods, "reach", lambda pod: pod.setdefault("ready_s", 1) == 1)
+    assert submit.submit(folder, retry=True) == 0
+
+
+def test_a_retry_keeps_the_pieces_already_home(working, clock, folder):
+    fake = working(FakeRunPod(), gate=1)
+    assert submit.submit(folder) == 1
+    first = len(fake.asked)
+    assert not (folder / "t.mp4").exists()
+    working(fake, gate=0)
+    assert submit.submit(folder, retry=True) == 0
+    assert len(fake.asked) == first + 1, "only the join was left: one pod"
+    assert state(folder)["earlier_cost"] >= 0
+
+
+def test_new_files_start_the_job_afresh_so_an_old_film_is_never_given_for_them(working, clock, folder):
+    working(FakeRunPod())
+    assert submit.submit(folder) == 0
+    assert submit.submit(folder) == 0, "nothing changed: the film is there already"
+    (folder / "t.mp4").write_text("the old film")
+    (folder / "page.html").write_text("<html>new</html>")
+    assert submit.submit(folder) == 0
+    assert (folder / "t.mp4").read_text() == "x"
+    assert len(list((folder / "cube").glob("state-*.json"))) == 1
+
+
+def test_files_changed_while_pods_work_are_refused(working, clock, folder, monkeypatch):
+    working(FakeRunPod())
+    monkeypatch.setattr(pods, "reach", lambda pod: False)
+    monkeypatch.setattr(submit, "CALL_SECONDS", 1)
+    assert submit.submit(folder) == submit.PARTIAL
+    (folder / "page.html").write_text("<html>new</html>")
+    with pytest.raises(SystemExit, match="cube stop"):
+        submit.submit(folder)

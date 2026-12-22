@@ -553,9 +553,12 @@ def _add_cube(sub):
                                     "home only if it passed the full gate")
     cs = p.add_subparsers(dest="cube_command", required=True)
     s = cs.add_parser("submit", help="start or carry on a job: run it again until it prints DONE (exit 0) "
-                                     "or NOT DONE (exit 1); exit 3 means it is still working")
+                                     "or NOT DONE (exit 1); exit 3 means it is still working, exit 4 that "
+                                     "RunPod had no GPU free for gpu_wait_minutes (nothing failed: run it again)")
     s.add_argument("job")
-    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["submit"]).submit(a.job))
+    s.add_argument("--retry", action="store_true",
+                   help="try a job that ended NOT DONE again with the same files, keeping the pieces already home")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["submit"]).submit(a.job, a.retry))
     s = cs.add_parser("status", help="where a submitted job has got to")
     s.add_argument("job")
     s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["status"]).status(a.job))

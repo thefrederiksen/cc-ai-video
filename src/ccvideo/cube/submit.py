@@ -5,6 +5,15 @@ can, saves where it got to in <job>/cube/state.json and exits 3 (PARTIAL) while 
 their own. Run the same command again to carry on. Exit 0: the film passed the gate and is in the job
 folder. Exit 1: it did not - the gate's report (qa.txt, qa.json) is in the job folder and the film is not.
 
+NO FREE GPU IS A WAIT, NOT A FAILURE. RunPod often has none for a few minutes. The job then keeps
+asking, says how long it has waited and how long it will, and after gpu_wait_minutes (job.json, 30 by
+default) of asking stops with exit 4: nothing is running and nothing failed, and the same command waits
+again. Until 22 Dec 2026 three answers of "none free", 45 seconds in all, marked the job failed for good.
+
+TRYING AGAIN needs no hand on state.json. A job whose files changed since its last try starts afresh by
+itself, so an old film is never given for new inputs. A job that failed with the same files is tried again
+with `ccvideo cube submit <job folder> --retry`; the pieces already home are kept.
+
 How a job goes:
   1. the job folder is checked here, before anything is rented (job.py);
   2. pods are rented (pods.py: the $10 daily cap, a lifetime on every pod, only cube-* pods);
@@ -16,7 +25,9 @@ How a job goes:
 
 `ccvideo cube stop <job folder>` terminates every pod of a job at once.
 """
+import hashlib
 import json
+import shutil
 import time
 
 from . import pods
@@ -24,7 +35,11 @@ from .job import bounds, load
 from ..shell import probe
 
 PARTIAL = 3
+NO_GPU = 4
 CALL_SECONDS = 480
+POLL_SECONDS = 20
+GPU_WAIT_MINUTES = 30
+DUD_PODS = 3             # this many pods rented that never started, and the job stops
 BOOT_MINUTES = 15
 CHUNK_ATTEMPTS = 2
 EXCLUDE = ("./cube", "./pieces", "./qa.txt", "./qa.json")
@@ -42,6 +57,22 @@ def save(folder, st):
     tmp.replace(p)
 
 
+def fingerprint(folder, job):
+    """The SHA-256 of every file the pods are sent, names included: what a try was made FROM."""
+    skip = {e[2:] for e in EXCLUDE} | {job["out"]}
+    total = hashlib.sha256()
+    for f in sorted(folder.rglob("*"), key=lambda p: p.relative_to(folder).as_posix()):
+        name = f.relative_to(folder)
+        if not f.is_file() or name.parts[0] in skip:
+            continue
+        one = hashlib.sha256()
+        with open(f, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                one.update(block)
+        total.update(("%s %s\n" % (one.hexdigest(), name.as_posix())).encode("utf-8"))
+    return total.hexdigest()
+
+
 def plan(folder, job):
     total = probe(folder / job["narration"])["duration"]
     pieces = bounds(total, float(job["piece_seconds"]))
@@ -50,8 +81,50 @@ def plan(folder, job):
               for a in range(0, len(pieces), per)]
     want = int(job.get("pods", min(6, len(chunks))))
     return {"job": job["job"], "pieces": len(pieces), "seconds": total, "chunks": chunks, "pods": [],
-            "want_pods": max(1, want), "rents": 0, "phase": "capture", "t0": time.time(),
-            "pod_minutes": int(job.get("pod_minutes", 90)), "out": job["out"]}
+            "want_pods": max(1, want), "rents": 0, "duds": 0, "phase": "capture", "t0": time.time(),
+            "pod_minutes": int(job.get("pod_minutes", 90)), "out": job["out"], "gpu_waited": 0.0,
+            "gpu_wait_minutes": float(job.get("gpu_wait_minutes", GPU_WAIT_MINUTES)),
+            "inputs": fingerprint(folder, job)}
+
+
+def begin(folder, job, retry=False):
+    """The state to work from: a new one, the one in progress, or a new try of one that ended."""
+    p = state_path(folder)
+    if not p.exists():
+        return plan(folder, job)
+    st = json.loads(p.read_text())
+    st.setdefault("gpu_waited", 0.0)             # a state begun before 22 Dec 2026 has none of these
+    st.setdefault("duds", 0)
+    st.setdefault("gpu_wait_minutes", float(job.get("gpu_wait_minutes", GPU_WAIT_MINUTES)))
+    now = fingerprint(folder, job)
+    if st.setdefault("inputs", now) != now:
+        if live(st):
+            raise SystemExit("the files of %s changed while its pods are working on the old ones: "
+                             "`ccvideo cube stop %s`, then submit again" % (st["job"], folder))
+        pods.say("the job's files changed since its last try (%s): starting afresh" % st["phase"])
+        set_aside(folder, st)
+        return plan(folder, job)
+    if st["phase"] == "failed" and retry:
+        pods.say("trying the failed job again; %d of %d chunks are already home"
+                 % (sum(1 for c in st["chunks"] if c["status"] == "done"), len(st["chunks"])))
+        fresh = plan(folder, job)
+        for new, old in zip(fresh["chunks"], st["chunks"]):
+            if old["status"] == "done":
+                new["status"] = "done"
+        fresh["earlier_cost"] = st.get("earlier_cost", 0) + sum(x.get("cost", 0) for x in st["pods"])
+        for name in ("qa.txt", "qa.json"):          # the last try's verdict is not this one's
+            (folder / name).unlink(missing_ok=True)
+        return fresh
+    return st
+
+
+def set_aside(folder, st):
+    """Drop what a try made from other files: its pieces, its film and its gate report. Its state is
+    kept beside, as cube/state-<when it began>.json."""
+    shutil.rmtree(folder / "cube" / "pieces", ignore_errors=True)
+    for name in (st["out"], "qa.txt", "qa.json"):
+        (folder / name).unlink(missing_ok=True)
+    state_path(folder).replace(folder / "cube" / ("state-%d.json" % st["t0"]))
 
 
 def remote_dir(st):
@@ -71,17 +144,36 @@ def end_pod(st, pod, why):
         pods.say("terminated %s (%s): $%.3f" % (pod["name"], why, cost))
 
 
+def pods_wanted(st):
+    """How many pods there is work for: want_pods while a chunk waits, one for the join once every
+    piece is home, and none to add while other pods finish the last chunks."""
+    states = [c["status"] for c in st["chunks"]]
+    if "waiting" in states:
+        return st["want_pods"]
+    return 1 if all(s == "done" for s in states) else 0
+
+
 def rent_more(st):
-    while len(live(st)) < st["want_pods"] and st["rents"] < st["want_pods"] + 2:
-        if st["phase"] == "capture" and not any(c["status"] == "waiting" for c in st["chunks"]):
-            return
-        st["rents"] += 1
-        pod = pods.rent(st["job"], st["rents"], st["pod_minutes"])
+    """Rent the pods there is work for. False when RunPod had none free, True otherwise."""
+    while len(live(st)) < pods_wanted(st) and st["duds"] < DUD_PODS:
+        pod = pods.rent(st["job"], st["rents"] + 1, st["pod_minutes"])
         if not pod:
-            pods.say("no pod free right now; carrying on with %d" % len(live(st)))
-            return
+            return False
+        st["rents"] += 1
+        st["gpu_waited"] = 0.0
         pod["status"] = "booting"
         st["pods"].append(pod)
+    return True
+
+
+def wait_for_gpu(st):
+    """Say how long the job has been without any GPU. True when it has waited as long as it may."""
+    most = st["gpu_wait_minutes"] * 60
+    if st["gpu_waited"] >= most:
+        return True
+    pods.say("NO FREE GPU at RunPod: waited %d:%02d of at most %g min, asking again in %d s"
+             % (st["gpu_waited"] // 60, st["gpu_waited"] % 60, st["gpu_wait_minutes"], POLL_SECONDS))
+    return False
 
 
 def boot(st, folder, pod):
@@ -90,6 +182,7 @@ def boot(st, folder, pod):
         pods.send_folder(pod, folder, remote_dir(st), EXCLUDE)
         pod["status"] = "idle"
     elif time.time() - pod["t0"] > BOOT_MINUTES * 60:
+        st["duds"] += 1
         end_pod(st, pod, "never started")
 
 
@@ -172,12 +265,12 @@ def check_join(st, folder):
         st["phase"] = "passed"
     else:
         pods.say("the join or the gate failed:\n%s" % out[-1500:])
-        st["phase"] = "failed"
+        st["phase"], st["why"] = "failed", "the join or the gate failed"
     end_pod(st, pod, st["phase"])
 
 
 def finish(st, folder):
-    cost = sum(p.get("cost", 0) for p in st["pods"])
+    cost = st.get("earlier_cost", 0) + sum(p.get("cost", 0) for p in st["pods"])
     minutes = (time.time() - st["t0"]) / 60
     qa = folder / "qa.txt"
     if qa.exists():
@@ -186,22 +279,24 @@ def finish(st, folder):
         print("DONE: %s passed the gate - %s, %.0f min, $%.2f" % (st["out"], folder / st["out"], minutes, cost))
         return 0
     print("NOT DONE: %s did not pass (%s) - no film was brought home. %.0f min, $%.2f"
-          % (st["out"], st["phase"], minutes, cost))
+          % (st["out"], st.get("why", st["phase"]), minutes, cost))
+    print("Change the job's files and submit again, or try the same files again: "
+          "ccvideo cube submit %s --retry" % folder)
     return 1
 
 
-def submit(folder):
+def submit(folder, retry=False):
     folder, job = load(folder)
-    p = state_path(folder)
-    st = json.loads(p.read_text()) if p.exists() else plan(folder, job)
+    st = begin(folder, job, retry)
     if st["phase"] in ("passed", "failed"):
         return finish(st, folder)
     deadline = time.time() + CALL_SECONDS
     try:
         while True:
             pods.say("spent today $%.2f of $%.2f" % (pods.guard(), pods.DAILY_CAP))
+            no_gpu = False
             if st["phase"] == "capture":
-                rent_more(st)
+                no_gpu = not rent_more(st)
                 for pod in live(st):
                     if pod["status"] == "booting":
                         boot(st, folder, pod)
@@ -210,33 +305,38 @@ def submit(folder):
                     if pod["status"] == "idle":
                         give_work(st, pod)
                 if any(c["status"] == "failed" for c in st["chunks"]):
-                    st["phase"] = "failed"
+                    st["phase"], st["why"] = "failed", "a chunk of the film failed twice"
                     for pod in live(st):
                         end_pod(st, pod, "a chunk failed twice")
                 elif all(c["status"] == "done" for c in st["chunks"]):
                     start_join(st, folder)
-                    if st["phase"] == "capture" and not live(st):
-                        st["want_pods"] = 1
-                        rent_more(st)
                 for pod in live(st):          # nothing left for an idle pod to capture
                     if st["phase"] == "capture" and pod["status"] == "idle" and \
                             not any(c["status"] == "waiting" for c in st["chunks"]) and \
                             sum(1 for x in live(st) if x["status"] == "idle") > 1:
                         end_pod(st, pod, "no work left")
-                if st["phase"] == "capture" and not live(st) and st["rents"] >= st["want_pods"] + 2:
-                    st["phase"] = "failed"
-                    pods.say("no pod could be rented or started")
+                if st["phase"] == "capture" and not live(st) and st["duds"] >= DUD_PODS:
+                    st["phase"], st["why"] = "failed", "%d pods were rented and never started" % st["duds"]
             elif st["phase"] == "join":
                 check_join(st, folder)
             save(folder, st)
             if st["phase"] in ("passed", "failed"):
                 return finish(st, folder)
+            alone = no_gpu and not live(st)
+            if alone and wait_for_gpu(st):
+                print("NO GPU: RunPod had none free in %g minutes of asking. Nothing is running and the job has "
+                      "not failed; run the same command again to go on waiting." % st["gpu_wait_minutes"], flush=True)
+                st["gpu_waited"] = 0.0
+                return NO_GPU
             if time.time() > deadline:
                 done = sum(1 for c in st["chunks"] if c["status"] == "done")
                 print("PARTIAL: %s - %d of %d chunks home, %d pod(s) working. Run the same command again "
                       "to carry on." % (st["phase"], done, len(st["chunks"]), len(live(st))), flush=True)
                 return PARTIAL
-            time.sleep(20)
+            asleep = time.time()
+            time.sleep(POLL_SECONDS)
+            if alone:
+                st["gpu_waited"] += time.time() - asleep
     finally:
         save(folder, st)
 
@@ -251,7 +351,7 @@ def stop(folder):
     for pod in live(st):
         end_pod(st, pod, "stopped by hand")
     if st["phase"] not in ("passed", "failed"):
-        st["phase"] = "failed"
+        st["phase"], st["why"] = "failed", "stopped by hand"
     save(folder, st)
     print("every pod of %s terminated" % st["job"])
     return 0
