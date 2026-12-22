@@ -51,6 +51,9 @@ FONT_DIR = Path(__file__).resolve().parent.parent / "fonts"
 FONT_FILES = {"head": "Inter-Black.ttf", "label": "Inter-SemiBold.ttf", "mono": "CascadiaMono-Regular.ttf"}
 
 
+PLATE = 235          # how solid, of 255, the plate behind a caption over a page is
+
+
 def _mix(a, b, k):
     return tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
 
@@ -780,9 +783,10 @@ class Canvas:
         box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
         img.paste(Image.blend(img, src.resize((W, H), Image.BICUBIC, box=box), alpha * k))
 
-    def caption(self, img, t):
+    def caption(self, img, t, plate=False):
         """The line being spoken, drawn last and never bloomed. Along the bottom of a wide film; big,
-        a few words at a time, below the middle of an upright one, clear of the app's own buttons."""
+        a few words at a time, below the middle of an upright one, clear of the app's own buttons.
+        plate: on a dark plate of its own, because the picture under it is a page full of words."""
         cap = next((c for c in self.captions if c["t0"] <= t < c["t1"]), None)
         if cap is None:
             return img
@@ -801,6 +805,12 @@ class Canvas:
         lines.append(line)
         step = 92 if upright else 54
         y = int(H * 0.66) if upright else H - 64 - step * len(lines)
+        if plate:
+            wide = max(d.textlength(text, font=f) for text in lines) / 2 + 36
+            mask = Image.new("L", img.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle((W / 2 - wide, y - 16, W / 2 + wide, y + step * len(lines) + 10),
+                                                   radius=18, fill=PLATE)
+            img.paste((8, 10, 14), (0, 0), mask)
         for n, text in enumerate(lines):
             x = (W - d.textlength(text, font=f)) / 2
             d.text((x, y + n * step), text, font=f, fill=(255, 255, 255), stroke_width=7 if upright else 4,
@@ -810,7 +820,8 @@ class Canvas:
     # ------------------------------------------------------------------ frame
 
     def frame(self, scenes, t):
-        return self.caption(self.picture(scenes, t), t)
+        page = any(s["t0"] <= t < s["t1"] and any(el["type"] == "screen" for el in s["elements"]) for s in scenes)
+        return self.caption(self.picture(scenes, t), t, plate=page)
 
     def picture(self, scenes, t):
         scene = next((s for s in scenes if s["t0"] <= t < s["t1"]), None)

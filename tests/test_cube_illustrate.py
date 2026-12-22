@@ -185,3 +185,14 @@ def test_the_gate_names_where_a_film_froze(tmp_path):
     assert row["result"] == "FAIL" and "frozen at 0:02" in row["detail"]
     busy, diff = picture.measure(tmp_path / "f.mp4")
     assert picture.score(busy, diff)["still"] == [], "the default measure still allows six seconds"
+
+
+def test_a_caption_over_a_page_stands_on_a_dark_plate_and_one_over_footage_does_not(folder):
+    change(folder, "scenes.json", lambda s: s["captions"].append({"t0": 2.2, "t1": 3.5, "text": "hello page"}))
+    render.set_size(1080, 1920)
+    scenes, caps = inside.scenes_of(folder, json.loads((folder / "job.json").read_text()))
+    render.prepare_clips(scenes)
+    c = render.Canvas(captions=caps)
+    band = (slice(int(1920 * 0.66) - 14, int(1920 * 0.66) - 4), slice(400, 680))       # above the letters, on the plate
+    assert grey(c.frame(scenes, 3.0))[band].max() < 60
+    assert np.array_equal(np.asarray(c.frame(scenes, 1.0))[band], np.asarray(c.picture(scenes, 1.0))[band])
