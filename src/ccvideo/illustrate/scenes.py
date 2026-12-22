@@ -12,8 +12,13 @@ guess: a picture landing on the wrong sentence is worse than a build that stops.
          ...]},
       ...]}
 
-`at` may also be a number of seconds, for a scene that opens on silence. `delay` shifts an
-anchor by a stated amount, and `until` names the word an element leaves on.
+`at` may also be a number of seconds, for a scene that opens on silence, or for a caller that has
+already looked its words up. `delay` shifts an anchor by a stated amount, and `until` names the word an
+element leaves on. `leave` on a scene is how long it takes to clear (0: a hard cut); `bloom` false
+keeps its bright parts from glowing.
+
+"captions" beside "scenes", when there are any: [{"t0", "t1", "text"}], in seconds, drawn over
+everything (captions() reads them).
 """
 
 import json
@@ -51,10 +56,23 @@ class Anchors:
         return self.find(spec, after) + delay
 
 
-def load(path, words_file, start=0.0, end=None):
-    """The scene list with every anchor turned into seconds, scenes in time order."""
+def captions(path):
+    """The caption lines of a scene list, in order; one that ends before it starts, or starts before the
+    line ahead of it ends, is an error."""
+    lines = json.loads(Path(path).read_text(encoding="utf-8")).get("captions", [])
+    for n, c in enumerate(lines):
+        if not str(c.get("text", "")).strip() or not c["t1"] > c["t0"]:
+            raise SystemExit("caption %d is empty or ends before it starts: %r" % (n, c))
+        if n and c["t0"] < lines[n - 1]["t1"] - 0.001:
+            raise SystemExit("caption %d starts at %.2fs, before the one ahead of it ends" % (n, c["t0"]))
+    return lines
+
+
+def load(path, words_file, start=0.0, end=None, base=None):
+    """The scene list with every anchor turned into seconds, scenes in time order. words_file None:
+    every anchor is a number. base: the folder a relative picture path is read against."""
     doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    anchors = Anchors(wordlib.all_words(words_file))
+    anchors = Anchors(wordlib.all_words(words_file) if words_file else [])
     scenes, cursor = [], start
     for n, scene in enumerate(doc["scenes"]):
         t0 = anchors.resolve(scene["at"], cursor, scene.get("delay", 0.0))
@@ -63,6 +81,8 @@ def load(path, words_file, start=0.0, end=None):
         elements = []
         for el in scene["elements"]:
             el = dict(el)
+            if base is not None and "path" in el:
+                el["path"] = str(Path(base) / el["path"])
             el["t_in"] = anchors.resolve(el.get("at", t0), t0 - 0.3, el.get("delay", 0.0)) \
                 if "at" in el else t0 + el.get("delay", 0.0)
             if "until" in el:
@@ -78,6 +98,7 @@ def load(path, words_file, start=0.0, end=None):
                     el[key.replace("_at", "_t")] = anchors.resolve(el[key], t0 - 0.3)
             elements.append(el)
         scenes.append({"t0": t0, "elements": elements, "bg": scene.get("bg", "dark")})
+        scenes[-1].update({k: scene[k] for k in ("leave", "bloom") if k in scene})
         cursor = t0
     _open_on_content(scenes)
     for a, b in zip(scenes, scenes[1:]):

@@ -336,6 +336,33 @@ def check(path):
     return result["verdict"], result["detail"]
 
 
+EDGE = 0.6      # seconds at each end of a move left out: the picture is fading in or out there
+
+
+def check_ranges(path, ranges):
+    """(verdict, detail) for the camera moves in `ranges` [(start, end)] of a film, each cut out of the
+    finished file and measured on its own. No ranges is N/A: the film has no camera move of ours."""
+    if not ranges:
+        return "N/A", ("the film has no camera move of ours; footage keeps the movement it was filmed with, "
+                       "and that is not measured - not a pass")
+    worst, said = "N/A", []
+    order = ["N/A", "PASS", "WARN", "FAIL"]
+    with tempfile.TemporaryDirectory() as tmp:
+        for n, (a, b) in enumerate(ranges):
+            if b - a < 2 * EDGE + 1.0:
+                said.append("%s-%s too short to measure" % (_clock(a), _clock(b)))
+                continue
+            part = "%s/move%d.mkv" % (tmp, n)
+            done = subprocess.run(budget.ffmpeg(
+                ["ffmpeg", "-v", "error", "-ss", "%.3f" % (a + EDGE), "-t", "%.3f" % (b - a - 2 * EDGE),
+                 "-i", str(path), "-an", "-c:v", "ffv1", part]), capture_output=True, text=True)
+            verdict, detail = ("FAIL", "could not be cut out: " + done.stderr.strip()[-200:]) \
+                if done.returncode else check(part)
+            said.append("%s-%s %s: %s" % (_clock(a), _clock(b), verdict, detail))
+            worst = max(worst, verdict, key=order.index)
+    return worst, "our own camera moves only - " + "; ".join(said)
+
+
 def measure(path):
     """{frames, glides, glide_seconds, worst_glide, verdict, detail} for a video file."""
     steps, count, size = camera_track(path)

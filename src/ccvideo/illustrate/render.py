@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .. import budget
 
-W, H, FPS = 1920, 1080, 30
+W, H, FPS = 1920, 1080, 30      # the frame; set_size changes W and H (a vertical film is 1080x1920)
 ENTER = 0.35    # seconds an element takes to arrive
 LEAVE = 0.22    # seconds a scene takes to clear before the next one
 PUSH = 0.035    # how far every scene pushes in across its length
@@ -74,9 +74,23 @@ def progress(t, t_in, length=ENTER):
 _SCRIM = []
 
 
+def set_size(w, h):
+    """The frame every later frame is drawn at. Worker processes are told it with their job."""
+    global W, H
+    if (w, h) != (W, H):
+        W, H = int(w), int(h)
+        _SCRIM.clear()
+
+
 def _scrim():
     """A picture is a backdrop, not the message: darken it most where the words sit - the
-    left, the top and the bottom - so heavy type over a bright photograph still reads."""
+    left, the top and the bottom - so heavy type over a bright photograph still reads. An
+    upright frame has no free left side: its words sit across the upper half and its captions
+    below the middle, so it is darkened evenly, and more at the very top and bottom."""
+    if not _SCRIM and H > W:
+        ys = np.linspace(0, 1, H)
+        edge = np.clip(np.minimum(ys, 1 - ys) / 0.25, 0, 1)
+        _SCRIM.append(np.repeat((0.55 + 0.23 * edge)[:, None, None], W, axis=1).astype(np.float32))
     if not _SCRIM:
         xs = np.clip(np.linspace(0, 1, W) / 0.7, 0, 1)
         ys = np.clip(np.linspace(0, 1, H) / 0.35, 0, 1)
@@ -105,8 +119,17 @@ def clip_dir(el):
     src = Path(el["path"]).resolve()
     st = src.stat()
     key = "|".join(str(v) for v in (src, st.st_size, int(st.st_mtime), el.get("clip_start", 0.0),
-                                    el.get("speed", 1.0), W, H, FPS))
+                                    el.get("speed", 1.0), W, H, FPS, _focus(el), el.get("cut_frames")))
     return clip_cache() / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def _focus(el):
+    """(x, y), 0 to 1: which part of a full-screen clip is kept when its shape is not the frame's.
+    0.5 is the middle. An upright film out of wide footage needs it: the subject is rarely in the
+    middle third. A framed clip (with w) is cropped where it is drawn, not here."""
+    if "w" in el:
+        return (0.5, 0.5)
+    return (float(el.get("focus_x", 0.5)), float(el.get("focus_y", 0.5)))
 
 
 def _clip_seconds(el, scene):
@@ -128,6 +151,11 @@ def prepare_clips(scenes):
             src = Path(el["path"])
             if not src.exists():
                 raise SystemExit("clip %s does not exist (scene %d)" % (src, n))
+            need = _clip_seconds(el, scene)
+            # Only what is on screen is cut, and a second more: a minute of stock footage under a
+            # five-second line is not decoded whole.
+            el["cut_frames"] = int(math.ceil(need * FPS)) + FPS
+            fx, fy = _focus(el)
             folder = clip_dir(el)
             done = folder / "frames.txt"
             if not done.exists():
@@ -138,8 +166,8 @@ def prepare_clips(scenes):
                 cmd = ["ffmpeg", "-y", "-loglevel", "error", "-ss", "%.3f" % el.get("clip_start", 0.0),
                        "-i", str(src), "-an",
                        "-vf", "setpts=PTS/%g,fps=%d,scale=%d:%d:force_original_aspect_ratio=increase:"
-                              "flags=lanczos,crop=%d:%d" % (speed, FPS, W, H, W, H),
-                       "-q:v", "2", str(folder / "%05d.jpg")]
+                              "flags=lanczos,crop=%d:%d:(iw-ow)*%g:(ih-oh)*%g" % (speed, FPS, W, H, W, H, fx, fy),
+                       "-frames:v", str(el["cut_frames"]), "-q:v", "2", str(folder / "%05d.jpg")]
                 print("  cutting clip %s into frames" % src.name, flush=True)
                 if subprocess.run(budget.ffmpeg(cmd)).returncode != 0:
                     raise SystemExit("ffmpeg could not cut clip %s into frames" % src)
@@ -148,7 +176,6 @@ def prepare_clips(scenes):
                     raise SystemExit("clip %s gave no frames from %.2fs" % (src, el.get("clip_start", 0.0)))
                 done.write_text(str(count), encoding="utf-8")
             count = int(done.read_text(encoding="utf-8"))
-            need = _clip_seconds(el, scene)
             if count < int(math.ceil(need * FPS)):
                 raise SystemExit(
                     "clip %s gives %.2fs from %.2fs at speed %g, but scene %d keeps it on screen "
@@ -160,7 +187,8 @@ def prepare_clips(scenes):
 
 
 class Canvas:
-    def __init__(self, brand=None):
+    def __init__(self, brand=None, captions=()):
+        self.captions = list(captions)
         self.fonts = {}
         self.images = {}
         self.clip_last = {}
@@ -308,7 +336,8 @@ class Canvas:
                     lines.append((seg_x, cx, cy))
                     cx, cy = x, cy + line_h
                     seg_x = x
-                d.text((cx, cy + (1 - k) * 22), visible, font=f, fill=colour)
+                d.text((cx, cy + (1 - k) * 22), visible, font=f, fill=colour,
+                       stroke_width=int(el.get("stroke", 0)), stroke_fill=(8, 10, 14))
                 cx += d.textlength(visible, font=f)
             if part.get("mark") == "underline" and t >= part["t_in"] + 0.25:
                 m = ease((t - part["t_in"] - 0.25) / 0.4)
@@ -689,7 +718,9 @@ class Canvas:
     def clip(self, img, d, p, el, t, alpha, scene=None):
         """Stock footage, moving. Full screen behind the words by default (darkened where the
         words sit, like an image backdrop); with x, y, w, h it plays in a frame like a photo."""
-        k = progress(t, el["t_in"], CLIP_ENTER)
+        # `enter` 0 is a hard cut: a film's first frame is its picture, never black.
+        enter = el.get("enter", CLIP_ENTER)
+        k = progress(t, el["t_in"], enter) if enter else float(t >= el["t_in"])
         if k <= 0:
             return
         src = self.clip_frame(el, t)
@@ -731,9 +762,57 @@ class Canvas:
             arr = arr * _scrim()
         img.paste(Image.blend(img, Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)), alpha * k))
 
+    def screen(self, img, d, p, el, t, alpha, scene=None):
+        """A real screen, full frame, seen through a camera that glides from the region `from_box` to
+        `to_box` ([x, y, width] in the picture's own pixels; the height follows the frame's shape).
+        Drawn as motion.py draws every move, from a fractional box, so it never shakes. The words of
+        a screen are what the viewer came to read: it is never darkened."""
+        enter = el.get("enter", CLIP_ENTER)
+        k = progress(t, el["t_in"], enter) if enter else float(t >= el["t_in"])
+        if k <= 0:
+            return
+        if el["path"] not in self.images:
+            self.images[el["path"]] = Image.open(el["path"]).convert("RGB")
+        src = self.images[el["path"]]
+        a, b = (screen_box(src.size, el.get(key), el["path"]) for key in ("from_box", "to_box"))
+        span = max(0.1, el.get("t_out", scene["t1"]) - el["t_in"])
+        m = ease_move((t - el["t_in"]) / span)
+        box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
+        img.paste(Image.blend(img, src.resize((W, H), Image.BICUBIC, box=box), alpha * k))
+
+    def caption(self, img, t):
+        """The line being spoken, drawn last and never bloomed. Along the bottom of a wide film; big,
+        a few words at a time, below the middle of an upright one, clear of the app's own buttons."""
+        cap = next((c for c in self.captions if c["t0"] <= t < c["t1"]), None)
+        if cap is None:
+            return img
+        upright = H > W
+        f = self.font(76 if upright else 42, "head" if upright else "label")
+        room = W - (200 if upright else 400)
+        d = ImageDraw.Draw(img)
+        lines, line = [], ""
+        for word in cap["text"].split():
+            trial = (line + " " + word).strip()
+            if line and d.textlength(trial, font=f) > room:
+                lines.append(line)
+                line = word
+            else:
+                line = trial
+        lines.append(line)
+        step = 92 if upright else 54
+        y = int(H * 0.66) if upright else H - 64 - step * len(lines)
+        for n, text in enumerate(lines):
+            x = (W - d.textlength(text, font=f)) / 2
+            d.text((x, y + n * step), text, font=f, fill=(255, 255, 255), stroke_width=7 if upright else 4,
+                   stroke_fill=(8, 10, 14))
+        return img
+
     # ------------------------------------------------------------------ frame
 
     def frame(self, scenes, t):
+        return self.caption(self.picture(scenes, t), t)
+
+    def picture(self, scenes, t):
         scene = next((s for s in scenes if s["t0"] <= t < s["t1"]), None)
         if scene is None:
             return self.bases["dark"].copy()
@@ -741,8 +820,9 @@ class Canvas:
         img = self.bases[scene.get("bg", "dark")].copy()
         d = ImageDraw.Draw(img)
         alpha = 1.0
-        if t > scene["t1"] - LEAVE:
-            alpha = max(0.0, (scene["t1"] - t) / LEAVE)
+        leave = scene.get("leave", LEAVE)        # 0 is a hard cut to the next scene
+        if leave and t > scene["t1"] - leave:
+            alpha = max(0.0, (scene["t1"] - t) / leave)
         has_image = False
         for el in scene["elements"]:
             if t < el["t_in"] and el["type"] != "text":
@@ -754,6 +834,10 @@ class Canvas:
                     continue
             if el["type"] == "image":
                 self.image(img, d, p, el, t, a, scene)
+                d = ImageDraw.Draw(img)
+                has_image = True
+            elif el["type"] == "screen":
+                self.screen(img, d, p, el, t, a, scene)
                 d = ImageDraw.Draw(img)
                 has_image = True
             elif el["type"] == "clip":
@@ -769,6 +853,9 @@ class Canvas:
             if z > 1.001:
                 cw, ch = W / z, H / z
                 img = img.crop((int((W - cw) / 2), int((H - ch) / 2), int((W + cw) / 2), int((H + ch) / 2))).resize((W, H), Image.BILINEAR)
+        # A page is mostly white: its glow would wash the black words off it.
+        if not scene.get("bloom", all(el["type"] != "screen" for el in scene["elements"])):
+            return img
         return self.bloom(img, scene.get("bg", "dark"))
 
     def bloom(self, img, bg):
@@ -784,15 +871,39 @@ class Canvas:
         return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
 
+def ease_move(k):
+    from ..motion import ease as camera_ease
+    return camera_ease(k)
+
+
+def screen_box(size, region, name, frame=None):
+    """(left, top, right, bottom) of a camera region [x, y, width] in a picture of `size`, in the frame's
+    own shape. None is the most of the picture the frame can show. A region off the picture is an error:
+    its edge would be drawn as a smear nobody asked for. `frame` is the film's (width, height), by
+    default the one being drawn."""
+    w, h = size
+    fw, fh = frame or (W, H)
+    if region is None:
+        width = min(w, h * fw / fh)
+        region = [(w - width) / 2.0, (h - width * fh / fw) / 2.0, width]
+    x, y, width = (float(v) for v in region)
+    height = width * fh / fw
+    if width <= 0 or x < -0.01 or y < -0.01 or x + width > w + 0.01 or y + height > h + 0.01:
+        raise SystemExit("the region [%g, %g, %g] of %s is %g x %g in a %dx%d frame and leaves the %dx%d picture"
+                         % (x, y, width, Path(name).name, width, height, fw, fh, w, h))
+    return (max(0.0, x), max(0.0, y), min(float(w), x + width), min(float(h), y + height))
+
+
 def _encode_chunk(job):
     """Render frames [first, last) of the job to a video-only file. Runs in a worker process."""
-    scenes, start, first, last, fps, path, threads = job
-    canvas = Canvas()
+    scenes, start, first, last, fps, path, threads, size, captions, crf = job
+    set_size(*size)
+    canvas = Canvas(captions=captions)
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, H), "-r", str(fps), "-i", "-",
            # Near-lossless: these parts are an intermediate. Every later step (captions, the
            # platform) encodes again, and CRF 18 here was the first of three lossy passes.
-           "-c:v", "libx264", "-preset", "medium", "-crf", "10", "-pix_fmt", "yuv420p",
+           "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
            "-threads", str(threads), str(path)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
@@ -814,8 +925,10 @@ def _encode_chunk(job):
     return path
 
 
-def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1):
-    """Encode [start, end) of the narration with the narration under it.
+def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1, captions=(), crf=10):
+    """Encode [start, end) of the narration with the narration under it. `audio` None writes the
+    picture alone. `crf` 10 is near-lossless, for a file that is encoded again; a caller whose file
+    is the finished picture passes its target's own.
 
     With `workers` above one, the frames are split into that many runs, each drawn and encoded
     in its own process, then joined without re-encoding. Drawing is the slow part and every
@@ -835,8 +948,8 @@ def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1):
     # Each encoder gets its share of the HALF of the cores this library may use. Left to itself
     # x264 takes threads for the whole machine in every process.
     threads = budget.encoder_threads(workers)
-    jobs = [(scenes, start, bounds[n], bounds[n + 1], fps, work / ("part-%03d.mp4" % n), threads)
-            for n in range(workers)]
+    jobs = [(scenes, start, bounds[n], bounds[n + 1], fps, work / ("part-%03d.mp4" % n), threads, (W, H),
+             list(captions), crf) for n in range(workers)]
     print("  %d frames in %d run(s)" % (frames, workers), flush=True)
     if workers == 1:
         parts = [_encode_chunk(jobs[0])]
@@ -861,11 +974,14 @@ def join(parts, audio, out, start, end):
     listing.write_text("".join("file '%s'\n" % Path(p).resolve().as_posix() for p in parts),
                        encoding="utf-8")
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
-           "-f", "concat", "-safe", "0", "-i", str(listing),
-           "-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", str(audio),
-           "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-           "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-           "-movflags", "+faststart", "-shortest", str(out)]
+           "-f", "concat", "-safe", "0", "-i", str(listing)]
+    if audio is None:
+        cmd += ["-map", "0:v", "-c:v", "copy", str(out)]
+    else:
+        cmd += ["-ss", "%.3f" % start, "-t", "%.3f" % (end - start), "-i", str(audio),
+                "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                "-movflags", "+faststart", "-shortest", str(out)]
     if subprocess.run(budget.ffmpeg(cmd)).returncode != 0:
         raise SystemExit("ffmpeg failed joining %s" % out)
     return out
@@ -874,7 +990,8 @@ def join(parts, audio, out, start, end):
 def _sample_chunk(job):
     """Draw every frame the picture score would look at, shrunk the same way. Worker process."""
     from ..qa import picture
-    scenes, times = job
+    scenes, times, size = job
+    set_size(*size)
     canvas = Canvas()
     out = []
     for t in times:
@@ -893,7 +1010,7 @@ def sample(scenes, start, end, workers=1):
     prepare_clips(scenes)
     workers = budget.workers(min(workers, len(times) // 50 or 1))
     bounds = [len(times) * n // workers for n in range(workers + 1)]
-    jobs = [(scenes, times[bounds[n]:bounds[n + 1]]) for n in range(workers)]
+    jobs = [(scenes, times[bounds[n]:bounds[n + 1]], (W, H)) for n in range(workers)]
     if workers == 1:
         grey = _sample_chunk(jobs[0])
     else:

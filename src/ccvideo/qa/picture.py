@@ -43,6 +43,7 @@ STILL = 0.01
 EMPTY_STRETCH = 1.0     # seconds of empty screen that count as a defect
 THIN_STRETCH = 3.0      # seconds of empty-or-thin screen that count as a defect
 STILL_STRETCH = 6.0     # seconds with nothing moving that count as a defect
+FROZEN_STRETCH = 2.0    # the same for a film of footage, where a still picture is a clip that froze
 
 
 def measure(path):
@@ -90,11 +91,11 @@ def stretches(mask, minimum):
     return out
 
 
-def score(busy, diff):
+def score(busy, diff, still_stretch=STILL_STRETCH):
     duration = len(busy) / RATE
     empty = stretches(busy < EMPTY, EMPTY_STRETCH)
     thin = stretches(busy < THIN, THIN_STRETCH)
-    still = stretches(diff < STILL, STILL_STRETCH)
+    still = stretches(diff < STILL, still_stretch)
     bad = np.zeros(len(busy), bool)
     for runs in (empty, thin, still):
         for s, n in runs:
@@ -108,7 +109,7 @@ def score(busy, diff):
         "still": [{"at": round(s, 1), "seconds": round(n, 1)} for s, n in still],
         "thresholds": {"empty_busy": EMPTY, "thin_busy": THIN, "still_diff": STILL,
                        "empty_stretch": EMPTY_STRETCH, "thin_stretch": THIN_STRETCH,
-                       "still_stretch": STILL_STRETCH, "rate": RATE},
+                       "still_stretch": still_stretch, "rate": RATE},
     }
 
 
