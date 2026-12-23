@@ -162,7 +162,7 @@ def stack_views(name, frame=None):
 
 
 HOLD = 1.0           # seconds a recording may stand on its last frame when its line runs a little longer
-ZOOM = 2.4           # seconds a recording's zoom takes: long enough for STEADY to measure (qa/steady.py)
+ZOOM = 3.0           # seconds a zoom into a recording takes: STEADY can measure it also when the recording is busy
 JPEGS = "%05d.jpg"
 
 

@@ -320,7 +320,7 @@ def test_the_corner_tags_stay_inside_the_frame_and_off_each_other(recorded):
     (dict(start=12.0, end=12.5), "would stand still at the end"),
     (dict(start=12.0, end=20.0, speed=2.0), "would stop before its end"),
     (dict(to_box=[0, 0, 640]), "both to_box and zoom_at"),
-    (dict(to_box=[0, 0, 640], zoom_t=1.0), "the zoom takes 2.4 s and does not fit"),
+    (dict(to_box=[0, 0, 640], zoom_t=1.0), "the zoom takes 3 s and does not fit"),
     (dict(from_box=[900, 0, 640]), "leaves the 1280x720 picture"),
     (dict(clock_from=1.0), "clock_from 1 must be"),
     (dict(start=12.0, end=20.0, speed=4.0), "at 4x without a clock"),
@@ -357,6 +357,8 @@ def test_a_zoom_into_a_recording_glides_and_ends_on_its_region(folder, tmp_path)
     s = recording(folder, seconds=5.0, end=5.0, from_box=[0, 0, 1920], to_box=[600, 300, 960], zoom_t=1.0)
     render.render(s, None, None, tmp_path / "zoom.mp4", 0.0, 5.0)
     verdict, detail = steady.check_ranges(tmp_path / "zoom.mp4", [(1.0, 1.0 + render.ZOOM)])
+    spare = (render.ZOOM - 2 * steady.EDGE) * render.FPS / steady.MIN_GLIDE_FRAMES
+    assert spare > 1.5, "a busy recording hides the camera in some frames, and the rest must still be enough"
     assert verdict == "PASS", detail
 
 
