@@ -55,7 +55,8 @@ PLATE = 235          # how solid, of 255, the plate behind a caption over a page
 PAGES = ("screen", "recording", "table")      # pictures that are themselves words to read
 TAG = 42             # the letters of a corner label, a clock and a speed
 MARKER, MARK_SECONDS = (255, 226, 74), 0.6    # the marker pen over a quote, and how long one stroke takes
-LINE_DARK = 0.86     # how much of the picture goes behind a plain line
+LINE_FOOT = {False: 0.84, True: 0.64}         # where the plate of a plain line ends: above the caption, wide and upright
+LINE_PAD = 34
 LINE_ROWS = 3
 TABLE_WIDE, TABLE_UPRIGHT = (150, 130, 1620, 720), (60, 380, 960, 800)      # x, y, w, h: clear of label and caption
 TABLE_SIZES = {"wide": (88, 44), "upright": (84, 38)}        # the letters: the largest, and the smallest a phone reads
@@ -147,18 +148,17 @@ def _clip_seconds(el, scene):
     return min(el.get("t_out", scene["t1"]) + LEAVE, scene["t1"]) - el["t_in"]
 
 
-BAND = (0, 350, 1080, 900)      # x, y, w, h of the band an upright film can show a wide screen in, between tags and caption
+# An upright film can show two regions of one recording at once, one above the other: x, y, w, h of each, for a frame
+# 1080 wide. The strip between them is the caption's, so it never lies over what is being typed.
+STACK = ((0, 0, 1080, 890), (0, 1090, 1080, 830))
 
 
-def view_of(el, frame=None):
-    """(x, y, w, h): the part of the frame a screen or a recording fills. All of it, or, "band" in an upright film,
-    a band across it: a desktop cut to an upright shape shows less than a third of its width."""
+def stack_views(name, frame=None):
+    """The two parts of the frame a stacked recording fills."""
     fw, fh = frame or (W, H)
-    if not el.get("band"):
-        return (0, 0, fw, fh)
     if fh <= fw:
-        raise SystemExit("%s: a band is for an upright film" % Path(el["path"]).name)
-    return tuple(int(round(v * fw / 1080.0)) for v in BAND)
+        raise SystemExit("%s: a stack is for an upright film" % Path(name).name)
+    return [tuple(int(round(v * fw / 1080.0)) for v in part) for part in STACK]
 
 
 HOLD = 1.0           # seconds a recording may stand on its last frame when its line runs a little longer
@@ -167,10 +167,15 @@ JPEGS = "%05d.jpg"
 
 
 def recording_boxes(el, size, frame=None):
-    """(from, to) camera boxes of a recording of `size`. With only from_box, or none, the camera holds still."""
-    view = view_of(el, frame)[2:]
-    a = screen_box(size, el.get("from_box"), el["path"], view)
-    return a, screen_box(size, el["to_box"], el["path"], view) if "to_box" in el else a
+    """(from, to) camera boxes of a recording of `size`. With only from_box, or none, the camera holds still. Of a
+    stacked one: the boxes of the part above and the part below, which both hold still."""
+    if "stack" in el:
+        views = stack_views(el["path"], frame)
+        if len(el["stack"]) != len(views) or {"from_box", "to_box", "zoom_t"} & set(el):
+            raise SystemExit("%s: a stack is two regions, and neither moves" % Path(el["path"]).name)
+        return tuple(screen_box(size, r, el["path"], v[2:]) for r, v in zip(el["stack"], views))
+    a = screen_box(size, el.get("from_box"), el["path"], frame)
+    return a, screen_box(size, el["to_box"], el["path"], frame) if "to_box" in el else a
 
 
 def recording_problems(el, seconds, shape, frame=None):
@@ -188,8 +193,10 @@ def recording_problems(el, seconds, shape, frame=None):
         p.append("%.2f s of recording at %gx last %.2f s and the scene %.2f: the picture would %s"
                  % (end - start, speed, (end - start) / speed, seconds,
                     "stand still at the end" if (end - start) / speed < seconds else "stop before its end"))
-    if "clock_from" in el and not 0 <= float(el["clock_from"]) <= start:
-        p.append("clock_from %g must be a second of the recording at or before its start" % float(el["clock_from"]))
+    if "clock_from" in el and not float(el["clock_from"]) <= start:
+        p.append("clock_from %g must be at or before the second it starts at" % float(el["clock_from"]))
+    if "clock_from" not in el and speed != 1:
+        p.append("it is shown at %gx without a clock: clock_from must say when its job began" % speed)
     if ("to_box" in el) != ("zoom_t" in el):
         p.append("a zoom needs both to_box and zoom_at")
     elif "to_box" in el and el["to_box"] == el.get("from_box"):
@@ -200,6 +207,26 @@ def recording_problems(el, seconds, shape, frame=None):
         recording_boxes(el, (shape["width"], shape["height"]), frame)
     except SystemExit as e:
         p.append(str(e))
+    return p
+
+
+def clock_problems(scenes):
+    """Why the clocks of a film's recordings do not tell the truth together. Two shots of one recording leave something
+    out between them, and the viewer sees that only when both carry a clock that began at the same moment."""
+    shots = {}
+    for n, s in enumerate(scenes):
+        for el in s["elements"]:
+            if el["type"] == "recording":
+                shots.setdefault(str(el["path"]), []).append((n, el.get("clock_from")))
+    p = []
+    for path, rows in shots.items():
+        name = Path(path).name
+        if len(rows) > 1:
+            p += ["scene %d: %s is shown more than once, so every shot of it needs clock_from: a cut must show as a jump"
+                  % (n, name) for n, c in rows if c is None]
+        if len({float(c) for _, c in rows if c is not None}) > 1:
+            p.append("%s has clocks that began at different seconds (%s): the time left out between its shots would not show"
+                     % (name, ", ".join("scene %d: %g" % (n, c) for n, c in rows if c is not None)))
     return p
 
 
@@ -264,6 +291,9 @@ def prepare_clips(scenes):
     the same clip. A frame is then read by number, so any worker can draw any frame - the split
     across processes stays exact. A clip shorter than its time on screen stops the build: a clip
     that froze or looped where the narration did not would look like a fault."""
+    bad = clock_problems(scenes)
+    if bad:
+        raise SystemExit("; ".join(bad))
     for n, scene in enumerate(scenes):
         for el in scene["elements"]:
             if el["type"] == "recording":
@@ -895,13 +925,11 @@ class Canvas:
         if k <= 0:
             return
         src = self.marked(el, t)
-        x, y, w, h = view_of(el)
-        a, b = (screen_box(src.size, el.get(key), el["path"], (w, h)) for key in ("from_box", "to_box"))
+        a, b = (screen_box(src.size, el.get(key), el["path"]) for key in ("from_box", "to_box"))
         span = max(0.1, el.get("t_out", scene["t1"]) - el["t_in"])
         m = ease_move((t - el["t_in"]) / span)
         box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
-        under = img.crop((x, y, x + w, y + h))
-        img.paste(Image.blend(under, src.resize((w, h), Image.BICUBIC, box=box), alpha * k), (x, y))
+        img.paste(Image.blend(img, src.resize((W, H), Image.BICUBIC, box=box), alpha * k))
 
     def marked(self, el, t):
         """The picture of a screen with its marks drawn on it as far as they have got at `t`, like a marker pen
@@ -931,19 +959,25 @@ class Canvas:
 
     def recording(self, img, d, p, el, t, alpha, scene=None):
         """A screen recording, as it happened or sped up, seen through a camera that holds still and may zoom
-        once, on a word. It cuts in and out: a computer does not fade."""
+        once, on a word; or two regions of it, one above the other. It cuts in and out: a computer does not fade."""
         n = min(el["clip_count"] - 1, max(0, int((t - el["t_in"]) * FPS + 0.001)))
         a, b = el["boxes"]
-        m = ease_move((t - el["zoom_t"]) / ZOOM) if "zoom_t" in el else 0.0
-        box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
-        key = ("recording", el["clip_frames"])
+        if "stack" in el:
+            views, boxes = stack_views(el["path"]), (tuple(a), tuple(b))
+            img.paste((8, 10, 14), (0, 0, W, H))
+        else:
+            m = ease_move((t - el["zoom_t"]) / ZOOM) if "zoom_t" in el else 0.0
+            views, boxes = [(0, 0, W, H)], (tuple(a[i] + (b[i] - a[i]) * m for i in range(4)),)
+        key = ("recording", el["clip_frames"], len(views))
         last = self.clip_last.get(key)
-        if not last or last[0] != (n, box):
+        if not last or last[0] != (n, boxes):
             src = Image.open(Path(el["clip_frames"]) / (JPEGS % (n + 1))).convert("RGB")
-            box_in = (max(0.0, box[0]), max(0.0, box[1]), min(float(src.width), box[2]), min(float(src.height), box[3]))
-            last = ((n, box), src.resize(view_of(el)[2:], Image.BICUBIC, box=box_in))
+            last = ((n, boxes), [src.resize(v[2:], Image.BICUBIC, box=(
+                max(0.0, r[0]), max(0.0, r[1]), min(float(src.width), r[2]), min(float(src.height), r[3])))
+                for v, r in zip(views, boxes)])
             self.clip_last[key] = last
-        img.paste(last[1], view_of(el)[:2])
+        for v, part in zip(views, last[1]):
+            img.paste(part, v[:2])
 
     def table(self, img, d, p, el, t, alpha):
         """A plain table, each row arriving on its own word, the place of the others kept free."""
@@ -990,8 +1024,7 @@ class Canvas:
         label = next((o for o in self.overlays if o["type"] == "label" and o["t0"] <= t < o["t1"]), None)
         rec = next((el for el in scene["elements"] if el["type"] == "recording" and t >= el["t_in"]), None) if scene else None
         upright = H > W
-        banded = scene and any(el.get("band") for el in scene["elements"])
-        x, y = (60, 186 if banded else 210) if upright else (40, 36)
+        x, y = (60, 130) if upright else (40, 36)
         if label:
             self.tag(img, label["text"], y, left=x)
         if rec is None:
@@ -1005,7 +1038,7 @@ class Canvas:
             said.append((clock_text(shown - float(rec["clock_from"])), (255, 255, 255)))
         if upright:         # under the label: the app's own buttons are on the right, further down
             for text, colour in reversed(said):
-                x = self.tag(img, text, y + (TAG + 38 if label or banded else 0), left=x, colour=colour) + 14
+                x = self.tag(img, text, y + (TAG + 38 if label else 0), left=x, colour=colour) + 14
         else:
             x = W - 40
             for text, colour in reversed(said):
@@ -1013,27 +1046,29 @@ class Canvas:
         return img
 
     def line(self, img, t):
-        """One plain line, large, over the picture that is there, darkened while the line stands. It stays when
-        the picture under it changes."""
-        lines = [o for o in self.overlays if o["type"] == "line"]
-        on = next((o for o in lines if o["t0"] <= t < o["t1"]), None)
+        """One plain line, large, on a dark plate of its own size over the lower part of the picture, which stays as
+        bright as it is. It stays when the picture under it changes. Faces are in the upper half, the caption below."""
+        on = next((o for o in self.overlays if o["type"] == "line" and o["t0"] <= t < o["t1"]), None)
         if on is None:
             return img
         k = ease((t - on["t0"]) / 0.35)
-        dark = 1.0 if any(abs(o["t1"] - on["t0"]) < 0.05 for o in lines) else k
-        img = Image.blend(img, Image.new("RGB", img.size, (8, 10, 14)), LINE_DARK * dark)
         f, rows, step = line_layout(on["text"], self.font)
-        y = H * (0.36 if H > W else 0.42) - step * len(rows) / 2 + (1 - k) * 18
+        wide = max(f.getlength(text) for text in rows)
+        x, y = (W - wide) / 2, H * LINE_FOOT[H > W] - LINE_PAD - step * len(rows) + (1 - k) * 18
         lay = img.copy()
+        box = (x - LINE_PAD - 14, y - LINE_PAD, x + wide + LINE_PAD, y + step * len(rows) + LINE_PAD)
+        self.plate(lay, box, radius=16)
         d = ImageDraw.Draw(lay)
+        d.rounded_rectangle((box[0], box[1], box[0] + 14, box[3]), radius=7, fill=THEMES["dark"]["warm"])
         for n, text in enumerate(rows):
-            d.text(((W - d.textlength(text, font=f)) / 2, y + n * step), text, font=f, fill=(255, 255, 255))
+            d.text((x, y + n * step), text, font=f, fill=(255, 255, 255))
         return Image.blend(img, lay, k)
 
-    def caption(self, img, t, plate=False):
+    def caption(self, img, t, plate=False, strip=None):
         """The line being spoken, drawn last and never bloomed. Along the bottom of a wide film; big,
         a few words at a time, below the middle of an upright one, clear of the app's own buttons.
-        plate: on a dark plate of its own, because the picture under it is a page full of words."""
+        plate: on a dark plate of its own, because the picture under it is a page full of words, or not darkened.
+        strip: (top, bottom) of the dark strip between two stacked regions, which is where it goes then."""
         cap = next((c for c in self.captions if c["t0"] <= t < c["t1"]), None)
         if cap is None:
             return img
@@ -1052,7 +1087,9 @@ class Canvas:
         lines.append(line)
         step = 92 if upright else 54
         y = int(H * 0.66) if upright else H - 64 - step * len(lines)
-        if plate:
+        if strip:
+            y = int((strip[0] + strip[1] - step * len(lines)) / 2)
+        elif plate:
             wide = max(d.textlength(text, font=f) for text in lines) / 2 + 36
             self.plate(img, (W / 2 - wide, y - 16, W / 2 + wide, y + step * len(lines) + 10), radius=18)
         for n, text in enumerate(lines):
@@ -1064,8 +1101,11 @@ class Canvas:
     # ------------------------------------------------------------------ frame
 
     def frame(self, scenes, t):
-        page = any(s["t0"] <= t < s["t1"] and any(el["type"] in PAGES for el in s["elements"]) for s in scenes)
-        return self.caption(self.corners(self.line(self.picture(scenes, t), t), scenes, t), t, plate=page)
+        shown = [el for s in scenes if s["t0"] <= t < s["t1"] for el in s["elements"]]
+        stacked = next((stack_views(el["path"]) for el in shown if "stack" in el), None)
+        return self.caption(self.corners(self.line(self.picture(scenes, t), t), scenes, t), t,
+                            plate=any(el["type"] in PAGES or not el.get("scrim", True) for el in shown),
+                            strip=(stacked[0][1] + stacked[0][3], stacked[1][1]) if stacked else None)
 
     def picture(self, scenes, t):
         scene = next((s for s in scenes if s["t0"] <= t < s["t1"]), None)

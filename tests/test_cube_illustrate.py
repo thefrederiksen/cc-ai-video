@@ -274,13 +274,13 @@ def column(img):
 
 
 def test_a_recording_shows_its_own_seconds_faster_when_it_is_sped_up(recorded):
-    s = recording(recorded, seconds=2.0, start=12.0, end=20.0, speed=4.0)
+    s = recording(recorded, seconds=2.0, start=12.0, end=20.0, speed=4.0, clock_from=0)
     c = render.Canvas()
     assert [column(c.frame(s, t)) for t in (0.05, 0.55, 1.05, 1.9)] == [12, 14, 16, 19]
 
 
 def test_a_recorder_that_wrote_nothing_while_the_screen_stood_still_loses_no_time(recorded):
-    s = recording(recorded, seconds=4.0, start=8.0, end=16.0, speed=2.0)
+    s = recording(recorded, seconds=4.0, start=8.0, end=16.0, speed=2.0, clock_from=0)
     c = render.Canvas()
     assert [column(c.frame(s, t)) for t in (0.0, 1.0, 1.9, 2.1, 3.6)] == [1, 1, 1, 12, 15]
 
@@ -290,8 +290,8 @@ def test_the_speed_is_always_shown_and_the_clock_runs_in_the_recordings_own_time
     real = render.Canvas.tag
     monkeypatch.setattr(render.Canvas, "tag", lambda self, img, text, *a, **k: (said.append(text), real(self, img, text, *a, **k))[1])
     c = render.Canvas()
-    c.frame(recording(recorded, seconds=2.0, start=12.0, end=20.0, speed=4.0), 1.5)
-    assert said == ["4x"], "no scene list can leave it out"
+    c.frame(recording(recorded, seconds=2.0, start=12.0, end=20.0, speed=4.0, clock_from=-4.4), 1.5)
+    assert sorted(said) == ["0:22", "4x"], "the job began 4.4 s before the recording did"
     said.clear()
     c.frame(recording(recorded, seconds=2.5, start=12.0, end=20.0, speed=4.0, clock_from=10.0), 1.5)
     assert sorted(said) == ["0:08", "4x"]
@@ -323,6 +323,7 @@ def test_the_corner_tags_stay_inside_the_frame_and_off_each_other(recorded):
     (dict(to_box=[0, 0, 640], zoom_t=1.0), "the zoom takes 2.4 s and does not fit"),
     (dict(from_box=[900, 0, 640]), "leaves the 1280x720 picture"),
     (dict(clock_from=1.0), "clock_from 1 must be"),
+    (dict(start=12.0, end=20.0, speed=4.0), "at 4x without a clock"),
 ])
 def test_a_recording_that_cannot_be_shown_is_named(recorded, change_, said):
     with pytest.raises(SystemExit) as e:
@@ -419,10 +420,34 @@ def test_a_line_on_two_rows_leaves_no_word_alone():
 def test_a_line_stands_through_a_change_of_picture_and_goes_when_its_time_is_up(folder):
     s = [{"t0": 0.0, "t1": 1.0, "bg": "dark", "leave": 0, "elements": [TABLE]}, {"t0": 1.0, "t1": 3.0, "bg": "light", "leave": 0, "elements": [TABLE]}]
     c, plain = render.Canvas(overlays=[{"type": "line", "t0": 0.0, "t1": 2.0, "text": "One task at a time."}]), render.Canvas()
-    band = slice(int(1080 * 0.36), int(1080 * 0.5))
-    assert grey(c.frame(s, 0.9))[band].max() > 240 and grey(c.frame(s, 1.02))[band].max() > 240
-    assert grey(c.frame(s, 0.9)).mean() < grey(plain.frame(s, 0.9)).mean() + 5, "the picture under it is darkened"
+    band = slice(int(1080 * 0.74), int(1080 * 0.82))
+    for t in (0.9, 1.02):
+        assert grey(c.frame(s, t))[band].max() > 240
     assert np.array_equal(np.asarray(c.frame(s, 2.5)), np.asarray(plain.frame(s, 2.5)))
+
+
+def test_the_picture_behind_a_line_stays_as_bright_as_it_is_and_the_line_can_be_read(folder):
+    """The first test film laid 86% black over the picture: white words on near black, the look the film is to avoid."""
+    ff("-f", "lavfi", "-i", "color=0xD8D8D8:size=1920x1080:rate=30:duration=3", "-pix_fmt", "yuv420p", folder / "pale.mp4")
+    for size in ((1920, 1080), (1080, 1920)):
+        render.set_size(*size)
+        s = [{"t0": 0.0, "t1": 2.0, "bg": "dark", "leave": 0, "bloom": False, "elements": [
+            {"type": "clip", "path": str(folder / "pale.mp4"), "t_in": 0.0, "enter": 0, "zoom": 0, "scrim": False}]}]
+        render.prepare_clips(s)
+        caps = [{"t0": 0.0, "t1": 2.0, "text": "Then you can check it"}]
+        on = render.Canvas(overlays=[{"type": "line", "t0": 0.0, "t1": 2.0, "text": "Start with a job you know."}])
+        img, bare = grey(on.frame(s, 1.0)), grey(render.Canvas().frame(s, 1.0))
+        touched = np.abs(img - bare) > 3
+        rows, cols = np.nonzero(touched)
+        assert touched.mean() < 0.25 and np.array_equal(img[~touched] > 200, bare[~touched] > 200)
+        assert rows.min() > size[1] * 0.4, "the upper part, where the faces are, is free"
+        plate = img[rows.min() + 20:rows.max() - 20, cols.min() + 30:cols.max() - 20]
+        assert np.median(plate) < 40 and plate.max() > 250, "white on dark, whatever is behind it"
+        words = np.abs(grey(render.Canvas(captions=caps).frame(s, 1.0)) - bare) > 3
+        assert not (words & touched).any(), "clear of the caption"
+        r = np.nonzero(words)[0]
+        lit = grey(render.Canvas(captions=caps).frame(s, 1.0))[r.min() + 4, size[0] // 2]
+        assert lit < 60, "a caption over a picture nobody darkened has a plate"
 
 
 def test_a_page_to_read_may_stand_longer_than_footage_but_not_for_ever():
@@ -432,16 +457,73 @@ def test_a_page_to_read_may_stand_longer_than_footage_but_not_for_ever():
     assert picture.frozen(still, [(8.0, 40.0), (49.0, 51.5)]) == still[1:2], "1.5 s of it is footage: under two"
 
 
-def test_a_band_shows_a_wide_part_of_a_screen_across_an_upright_film_and_its_move_is_measured_there(folder, tmp_path):
+# ---- one clock for one recording -------------------------------------------------------------------------
+
+def two_shots(folder, first, second):
+    """Seconds 0 to 1 and 12 to 13 of one recording, one after the other."""
+    el = {"type": "recording", "path": str(folder / "rec.mkv")}
+    return [{"t0": 0.0, "t1": 1.0, "bg": "dark", "leave": 0, "elements": [dict(el, start=0.0, end=1.0, t_in=0.0, **first)]},
+            {"t0": 1.0, "t1": 2.0, "bg": "dark", "leave": 0, "elements": [dict(el, start=12.0, end=13.0, t_in=1.0, **second)]}]
+
+
+def test_what_is_left_out_between_two_shots_shows_as_a_jump_of_the_clock(recorded, monkeypatch):
+    said = []
+    monkeypatch.setattr(render.Canvas, "tag", lambda self, img, text, *a, **k: said.append(text) or 0)
+    s, c = two_shots(recorded, dict(clock_from=0.0), dict(clock_from=0.0)), render.Canvas()
+    render.prepare_clips(s)
+    c.frame(s, 0.95), c.frame(s, 1.05)
+    assert said == ["0:00", "0:12"]
+
+
+@pytest.mark.parametrize("first, second, why", [
+    (dict(clock_from=0.0), dict(clock_from=11.0), "clocks that began at different seconds"),     # 0:00 then 0:01: no cut to see
+    (dict(clock_from=0.0), {}, "scene 1: rec.mkv is shown more than once"),
+    ({}, {}, "a cut must show as a jump"),
+])
+def test_a_cut_that_the_clock_would_hide_is_refused_on_the_pod_and_before_it_is_rented(recorded, first, second, why):
+    s = two_shots(recorded, first, second)
+    with pytest.raises(SystemExit, match=why):
+        render.prepare_clips(s)
+    rows = [{"at": x["t0"], "elements": [{k: v for k, v in el.items() if k != "t_in"} | {"path": "rec.mkv"} for el in x["elements"]]}
+            for x in s]
+    rows[1]["elements"][0]["end"] = 16.0
+    change(recorded, "scenes.json", lambda d: d.update(scenes=rows))
+    change(recorded, "job.json", lambda d: d.update(target="youtube"))
+    with pytest.raises(SystemExit, match=why):
+        cubejob.load(recorded)
+
+
+# ---- two regions of one recording, one above the other -----------------------------------------------------
+
+def test_a_stack_fills_an_upright_film_with_two_regions_and_the_caption_is_on_neither(folder):
+    ff("-loop", "1", "-framerate", "10", "-t", "2", "-i", folder / "page.png", "-vf", "crop=1920:1080:0:0", "-pix_fmt", "yuv420p",
+       "-crf", "8", folder / "rec.mkv")
     render.set_size(1080, 1920)
-    el = dict(type="screen", path=str(folder / "page.png"), from_box=[0, 0, 1600], to_box=[300, 100, 1300], t_in=0.0, enter=0, band=True)
-    s, c = [{"t0": 0.0, "t1": 5.0, "bg": "dark", "leave": 0, "elements": [el]}], render.Canvas()
-    img, (x, y, w, h) = grey(c.frame(s, 0.0)), render.view_of(el)
-    want = grey(Image.open(folder / "page.png").resize((w, h), Image.BICUBIC, box=(0, 0, 1600, 1600 * h / w)))
-    assert np.abs(img[y:y + h, x:x + w] - want).max() <= 1 and img[y + h + 10:-60].max() < 60
-    assert cubejob.moves_in(s) == [(0.0, 5.0, (x, y, w, h))]
-    render.render(s, None, None, tmp_path / "band.mp4", 0.0, 5.0)
-    verdict, detail = steady.check_ranges(tmp_path / "band.mp4", cubejob.moves_in(s))
-    assert verdict == "PASS", detail
-    with pytest.raises(SystemExit, match="a band is for an upright film"):
-        render.view_of(el, (1920, 1080))
+    regions = [[1200, 100, 600], [100, 500, 600]]
+    s = recording(folder, stack=regions)
+    img, page = grey(render.Canvas().frame(s, 1.0)), Image.open(folder / "page.png").convert("L")
+    views = render.stack_views("rec.mkv")
+    for (x, y, w, h), (rx, ry, rw) in zip(views, regions):
+        want = np.asarray(page.resize((w, h), Image.BICUBIC, box=(rx, ry, rx + rw, ry + rw * h / w)), dtype=np.int16)
+        assert np.abs(img[y:y + h, x:x + w] - want).mean() < 6
+    assert sum(w * h for *_, w, h in views) > 0.88 * 1080 * 1920, "not a strip on a black page"
+    for text in ("The assistant reads an", "wwwwwwwwwww mmmmmmmmmmm"):          # one row, and two
+        with_ = grey(render.Canvas(captions=[{"t0": 0, "t1": 2, "text": text}]).frame(s, 1.0))
+        rows = np.nonzero(np.abs(with_ - img).max(axis=1) > 3)[0]
+        assert rows.min() >= views[0][1] + views[0][3] and rows.max() < views[1][1]
+
+
+def test_a_stack_that_cannot_be_shown_is_named(recorded):
+    render.set_size(1080, 1920)
+    for more, why in ((dict(stack=[[0, 0, 640]]), "a stack is two regions"),
+                      (dict(stack=[[0, 0, 640], [900, 0, 640]]), "leaves the 1280x720 picture"),
+                      (dict(stack=[[0, 0, 640]] * 2, from_box=[0, 0, 300]), "neither moves")):
+        with pytest.raises(SystemExit, match=why):
+            recording(recorded, **more)
+    render.set_size(1920, 1080)
+    with pytest.raises(SystemExit, match="a stack is for an upright film"):
+        recording(recorded, stack=[[0, 0, 640]] * 2)
+
+
+def test_the_steady_measure_can_be_run_on_its_own(folder, capsys):
+    assert steady.main([str(folder / "a.mp4")]) == 0 and "STEADY" in capsys.readouterr().out

@@ -138,8 +138,7 @@ def our_moves(folder, job):
     whole film is ours."""
     if job["kind"] != "illustrate":
         return None
-    target = targets.target(job["target"])
-    return moves_in(scenes_of(folder, job)[0], (target["width"], target["height"]))
+    return moves_in(scenes_of(folder, job)[0])
 
 
 def pages(folder, job):

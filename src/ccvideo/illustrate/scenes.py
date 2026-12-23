@@ -19,17 +19,20 @@ keeps its bright parts from glowing.
 
 "captions" beside "scenes", when there are any: [{"t0", "t1", "text"}], in seconds, drawn over
 everything (captions() reads them). "overlays" in the same way: [{"type", "t0", "t1", "text"}], a "label" in
-the top corner, or a "line", one plain line over the darkened picture, which stays when the picture changes.
+the top corner, or a "line", one plain line on a plate over the picture, which stays when the picture changes.
 
 Pictures that are words to read:
   {"type": "screen", "path", "from_box", "to_box", "marks": [{"at", "box": [x, y, w, h]}]}
       a still of a page; a mark is drawn over a quote like a marker pen, one box a row of its text
   {"type": "recording", "path", "start", "end", "speed", "from_box", "to_box", "zoom_at", "clock_from"}
+  {"type": "recording", ..., "stack": [[x, y, width], [x, y, width]]}
+      in an upright film, two regions of it at once, one above the other, with the caption between them
       seconds start to end of a screen recording. A speed over 1 is always shown ("8x"); clock_from is the second
-      of the recording at which its clock reads 0:00. The camera holds from_box and goes to to_box on zoom_at
+      of the recording at which its clock reads 0:00, below 0 when the job began before the recording did. It must be
+      there when the recording is sped up or shown more than once, the same in every shot of it. The camera holds from_box and goes to to_box on zoom_at
   {"type": "table", "head": [...], "items": [{"at", "cells": [...]}]}
-Boxes are in the picture's own pixels, a camera's as [x, y, width]; the height follows the frame's shape, or, with
-"band": true in an upright film, that of a band across it (render.BAND).
+Boxes are in the picture's own pixels, a camera's as [x, y, width]; the height follows the frame's shape,
+or that of its part of a stack (render.STACK).
 """
 
 import json

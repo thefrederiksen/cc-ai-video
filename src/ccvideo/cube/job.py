@@ -40,19 +40,16 @@ def scenes_of(folder, job):
             scenelib.captions(f), scenelib.overlays(f))
 
 
-def moves_in(scenes, frame=None):
-    """[(start, end)] of every camera move, and the part of the frame it fills when that is not all of it."""
-    from ..illustrate.render import ZOOM, view_of
+def moves_in(scenes):
+    """[(start, end)] of every camera move."""
+    from ..illustrate.render import ZOOM
     out = []
     for s in scenes:
         for el in s["elements"]:
             if el["type"] == "screen":
-                move = (el["t_in"], el.get("t_out", s["t1"]))
+                out.append((el["t_in"], el.get("t_out", s["t1"])))
             elif el["type"] == "recording" and "zoom_t" in el:
-                move = (el["zoom_t"], el["zoom_t"] + ZOOM)
-            else:
-                continue
-            out.append(move + ((view_of(el, frame),) if el.get("band") else ()))
+                out.append((el["zoom_t"], el["zoom_t"] + ZOOM))
     return out
 
 
@@ -61,7 +58,7 @@ def scene_problems(folder, job):
     anchor is spoken, captions and overlays do not run into each other, every picture is a file of the folder and
     lasts as long as it is shown, every region lies inside it, every table and line can be read, and every camera
     move of ours is long enough to be measured."""
-    from ..illustrate.render import FPS
+    from ..illustrate.render import FPS, clock_problems
     p = [] if job.get("fps") == FPS else ["an illustrate job is drawn at %d fps, not %r" % (FPS, job.get("fps"))]
     try:
         scenes, _, overlays = scenes_of(folder, job)
@@ -71,6 +68,7 @@ def scene_problems(folder, job):
         return p + ["%s: %s" % (job["scenes"], e)]
     if not any(el["type"] in PICTURES for s in scenes for el in s["elements"]):
         p.append("%s shows no picture at all" % job["scenes"])
+    p += clock_problems(scenes)
     t = targets.target(job["target"]) if job.get("target") in targets.TARGETS else None
     size = (t["width"], t["height"]) if t else None
     for n, s in enumerate(scenes):
@@ -80,7 +78,7 @@ def scene_problems(folder, job):
         p += what_exits(line_layout_of, [o["text"] for o in overlays if o["type"] == "line"], size)
     if p:
         return p
-    short = [m for m in moves_in(scenes, size) if m[1] - m[0] < MIN_MOVE - 0.001]
+    short = [m for m in moves_in(scenes) if m[1] - m[0] < MIN_MOVE - 0.001]
     p += ["the camera move at %.1f s lasts %.1f s: under %.1f s nothing can measure whether it shakes"
           % (m[0], m[1] - m[0], MIN_MOVE) for m in short]
     return p
@@ -106,7 +104,7 @@ def element_problems(folder, el, scene, size):
     """What is wrong with one element of a scene, for a frame of `size` (None: the target is not known)."""
     from PIL import Image
 
-    from ..illustrate.render import recording_problems, screen_box, table_layout, view_of
+    from ..illustrate.render import recording_problems, screen_box, table_layout
     if el["type"] == "table":
         return what_exits(lambda e: table_layout(e, frame=size), [el]) if size else []
     if el["type"] not in PICTURES:
@@ -130,7 +128,7 @@ def element_problems(folder, el, scene, size):
             w, h = img.size
     except OSError as e:
         return [str(e)]
-    p = what_exits(lambda key: screen_box((w, h), el.get(key), f, view_of(el, size)[2:]), ("from_box", "to_box"))
+    p = what_exits(lambda key: screen_box((w, h), el.get(key), f, size), ("from_box", "to_box"))
     for m in el.get("marks", []):
         x, y, mw, mh = m["box"]
         if mw <= 0 or mh <= 0 or x < 0 or y < 0 or x + mw > w or y + mh > h:
