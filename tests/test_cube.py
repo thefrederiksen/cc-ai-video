@@ -349,10 +349,10 @@ def test_a_pod_that_never_starts_costs_no_more_than_its_lifetime(working, clock,
 
 
 def test_a_pod_that_does_not_start_is_given_up_a_little_after_the_slowest_good_one(working, clock, folder, monkeypatch):
-    """Good pods were ready after 148 to 253 s. One that never started was paid for its whole lifetime."""
+    """Good pods were ready after 148 to 280 s, the slowest on community hosts. One that never started was paid for its whole lifetime."""
     working(FakeRunPod())
     rewrite(folder, pods=1, pod_minutes=60)
-    monkeypatch.setattr(pods, "reach", lambda pod: clock.t - pod["t0"] >= 253 and pod.setdefault("ready_s", 253) > 0)
+    monkeypatch.setattr(pods, "reach", lambda pod: clock.t - pod["t0"] >= 280 and pod.setdefault("ready_s", 280) > 0)
     assert submit.submit(folder) == 0 and state(folder)["duds"] == 0, "the slowest good one is waited for"
     submit.state_path(folder).unlink()
     pods.LEDGER.unlink()
@@ -360,7 +360,7 @@ def test_a_pod_that_does_not_start_is_given_up_a_little_after_the_slowest_good_o
     while submit.submit(folder) == submit.PARTIAL:
         pass
     ended = pods.ledger()["days"][pods.today()]
-    assert len(ended) == 3 and all(5 <= row["minutes"] < 6 for row in ended), [row["minutes"] for row in ended]
+    assert len(ended) == 3 and all(7 <= row["minutes"] < 8 for row in ended), [row["minutes"] for row in ended]
 
 
 def test_a_machine_without_the_resources_is_no_stock_and_the_next_offer_is_tried(account):
