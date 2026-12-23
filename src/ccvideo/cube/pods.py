@@ -2,8 +2,12 @@
 
 THE CAP: $10 a day of cube pods (owner, 2 Dec 2026). Before a pod is rented, the day's booked spend
 plus the WHOLE LIFETIME of every cube pod running in the account plus the whole lifetime of the new pod
-must fit under it; otherwise nothing is rented. Every step checks again and terminates every cube pod
+must fit under it; otherwise nothing is rented. RunPod names a pod's real rate only when it is rented: a
+pod whose lifetime at THAT rate does not fit is terminated at once, booked, and the step refused. Every step checks again and terminates every cube pod
 if the day's real spend reaches the cap.
+
+A JOB'S OWN CAP: a caller with less to spend than the day's cap gives `submit --cap DOLLARS`: what this
+job's pods may still cost, by the same rules. Without it only the daily cap holds.
 
 THE LIFETIME: every pod is rented with CUBE_LIFETIME_MIN. The container exits itself at that minute and
 the pod stops billing for compute, even if the machine that rented it is switched off.
@@ -115,12 +119,17 @@ def guard():
     return spent
 
 
-def rent(job, n, lifetime_min):
-    """Rent one cube pod for `job`, or None when none is free. SystemExit when the cap forbids it."""
+def rent(job, n, lifetime_min, left=None):
+    """Rent one cube pod for `job`, or None when none is free. SystemExit when a cap forbids it. `left`: the
+    dollars this job may still cost, None when it has no cap of its own."""
     committed = sum(float(p["costPerHr"] or 0) * lifetime_of(p["name"]) / 60 for p in running())
     pub = Path(SSH_KEY + ".pub").read_text().strip()
     name = "%s%s-%d-life%d" % (PREFIX, job, n, lifetime_min)
-    for cloud, gpu, rate in OFFERS:
+    offers = [o for o in OFFERS if left is None or o[2] * lifetime_min / 60 <= left]
+    if not offers:
+        raise SystemExit("refused by the job's own cap: $%.2f is left of it and the cheapest pod's lifetime of %d min "
+                         "costs $%.2f" % (left, lifetime_min, min(o[2] for o in OFFERS) * lifetime_min / 60))
+    for cloud, gpu, rate in offers:
         worst = booked_today() + committed + rate * lifetime_min / 60
         if worst > DAILY_CAP:
             raise SystemExit("refused by the $%.2f daily cap: booked $%.2f + running pods' lifetimes $%.2f + this "
@@ -145,6 +154,18 @@ def rent(job, n, lifetime_min):
                    "where": "%s %s" % (cloud.lower(), (pod.get("machine") or {}).get("gpuDisplayName", gpu)),
                    "life_min": lifetime_min}
             say("rented %s: %s at $%.2f/h" % (name, rec["where"], rec["rate"]))
+            life = rec["rate"] * lifetime_min / 60
+            over = ["the $%.2f daily cap" % DAILY_CAP] if booked_today() + committed + life > DAILY_CAP else []
+            over += ["the $%.2f left of the job's own cap" % left] if left is not None and life > left else []
+            if over:
+                try:
+                    terminate(rec["id"])
+                except Exception as e:
+                    raise SystemExit("%s (%s) costs more than the cap allows and COULD NOT BE TERMINATED (%s): "
+                                     "terminate it by hand at RunPod now" % (rec["id"], name, e))
+                book(rec, job, "refused at its real rate")
+                raise SystemExit("refused: at its real rate of $%.2f/h this pod's lifetime costs $%.2f, over %s; "
+                                 "terminated at once" % (rec["rate"], life, " and ".join(over)))
             return rec
     return None
 

@@ -558,7 +558,10 @@ def _add_cube(sub):
     s.add_argument("job")
     s.add_argument("--retry", action="store_true",
                    help="try a job that ended NOT DONE again with the same files, keeping the pieces already home")
-    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["submit"]).submit(a.job, a.retry))
+    s.add_argument("--cap", type=float, metavar="DOLLARS",
+                   help="what this job's pods may cost from now on; a pod that does not fit at its real rate is "
+                        "ended at once (default: only the daily cap)")
+    s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["submit"]).submit(a.job, a.retry, a.cap))
     s = cs.add_parser("status", help="where a submitted job has got to")
     s.add_argument("job")
     s.set_defaults(run=lambda a: __import__("ccvideo.cube.submit", fromlist=["status"]).status(a.job))

@@ -74,8 +74,8 @@ def test_the_plan_cuts_the_film_into_chunks_of_two_pieces(folder):
 
 
 class FakeRunPod:
-    def __init__(self, running=(), free=True):
-        self.running, self.free, self.asked, self.terminated = list(running), free, [], []
+    def __init__(self, running=(), free=True, real=0.34):
+        self.running, self.free, self.asked, self.terminated, self.real = list(running), free, [], [], real
 
     def __call__(self, query):
         if query.startswith("{ myself"):
@@ -84,7 +84,7 @@ class FakeRunPod:
             self.asked.append(query)
             if not self.free:
                 raise RuntimeError("There are no longer any instances available with the requested specifications")
-            return {"podFindAndDeployOnDemand": {"id": "p%d" % len(self.asked), "costPerHr": 0.34,
+            return {"podFindAndDeployOnDemand": {"id": "p%d" % len(self.asked), "costPerHr": self.real,
                                                  "machine": {"gpuDisplayName": "RTX 4090"}}}
         if "podTerminate" in query:
             self.terminated.append(query.split('"')[1])
@@ -152,6 +152,43 @@ def test_booked_spend_counts_against_the_cap_the_same_day(account):
     assert pods.booked_today() == pytest.approx(cost)
 
 
+def test_a_pod_whose_real_rate_passes_the_daily_cap_is_ended_at_once_and_booked(account, monkeypatch):
+    """RunPod offered $0.34/h and answered $3.00/h: the pod was kept after a check that had used $0.34."""
+    monkeypatch.setattr(pods, "DAILY_CAP", 2.0)
+    fake = account(FakeRunPod(real=3.0))
+    with pytest.raises(SystemExit, match=r"real rate of \$3.00/h .* over the \$2.00 daily cap; terminated at once"):
+        pods.rent("brooks", 1, 60)
+    assert fake.terminated == ["p1"] and len(fake.asked) == 1
+    row, = pods.ledger()["days"][pods.today()]
+    assert row["pod"] == "p1" and row["rate"] == 3.0 and row["why"] == "refused at its real rate"
+
+
+def test_a_job_with_a_cap_of_its_own_never_keeps_a_pod_that_does_not_fit_it(account):
+    fake = account(FakeRunPod(real=3.0))
+    with pytest.raises(SystemExit, match=r"over the \$1.90 left of the job's own cap"):
+        pods.rent("film", 1, 60, left=1.90)
+    assert fake.terminated == ["p1"]
+    fake = account(FakeRunPod(real=3.0))
+    assert pods.rent("film", 1, 60)["rate"] == 3.0 and fake.terminated == [], "without one the $10 a day still holds alone"
+
+
+def test_a_job_with_little_left_is_never_offered_the_dear_pods_and_with_less_nothing_is_asked(account):
+    fake = account(FakeRunPod(free=False))
+    assert pods.rent("film", 1, 60, left=0.40) is None
+    assert len(fake.asked) == 3 and not any("SECURE" in q and "4090" in q for q in fake.asked), "$0.89 does not fit $0.40"
+    fake.asked.clear()
+    with pytest.raises(SystemExit, match="refused by the job's own cap: \\$0.20 is left"):
+        pods.rent("film", 1, 60, left=0.20)
+    assert fake.asked == []
+
+
+def test_a_pod_that_cannot_be_ended_is_named_for_a_person_to_end(account, monkeypatch):
+    account(FakeRunPod(real=3.0))
+    monkeypatch.setattr(pods, "terminate", lambda i: (_ for _ in ()).throw(RuntimeError("no answer")))
+    with pytest.raises(SystemExit, match="p1 .* COULD NOT BE TERMINATED"):
+        pods.rent("film", 1, 60, left=1.0)
+
+
 def test_ccvideo_takes_every_core_only_inside_the_cube(monkeypatch):
     monkeypatch.setattr(budget, "available", lambda: 10)
     monkeypatch.delenv("CCVIDEO_WHOLE_MACHINE", raising=False)
@@ -165,7 +202,7 @@ def test_a_failing_step_on_the_pod_reports_its_own_failure(tmp_path):
     plays the pod: the exit the log ends on must be the STEP's, not the shell's previous line's."""
     log = tmp_path / "step.log"
     line = pods.detached("false; echo CUBE-EXIT $?", str(log))
-    subprocess.run(["bash", "-c", "true; " + line.replace("&", "") ], check=True)
+    subprocess.run(["bash", "-c", "true; " + line.rstrip("& ")], check=True)
     assert log.read_text().strip().splitlines()[-1] == "CUBE-EXIT 1"
 
 
@@ -255,6 +292,20 @@ def test_a_gpu_that_comes_free_during_the_wait_is_taken_and_the_wait_starts_at_z
     submit.time.sleep = sleep
     assert submit.submit(folder) == 0
     assert state(folder)["gpu_waited"] == 0
+
+
+def test_the_cap_counts_the_pods_that_run_by_their_lifetime_and_not_those_already_paid(working, clock, folder):
+    fake = working(FakeRunPod())
+    rewrite(folder, pod_minutes=60)                       # two chunks: two pods of $0.34 are wanted
+    with pytest.raises(SystemExit, match="refused by the job's own cap: \\$0.16 is left"):
+        submit.submit(folder, cap=0.50)
+    assert len(fake.asked) == 1 and [p["status"] for p in state(folder)["pods"]] == ["booting"]
+    st = {"job": "t", "chunks": [{"status": "waiting"}], "want_pods": 1, "duds": 0, "rents": 1, "gpu_waited": 0, "pod_minutes": 60,
+          "pods": [{"status": "gone", "cost": 0.3}]}
+    assert submit.rent_more(st, 0.35 + submit.gone_cost(st)), "a new cap is for what comes"
+    st["pods"][-1].update(status="gone", cost=0.2)
+    with pytest.raises(SystemExit, match="own cap"):
+        submit.rent_more(st, 0.35 + 0.3)
 
 
 def test_an_error_that_is_not_about_stock_is_raised_not_waited_for(working, clock, folder, monkeypatch):

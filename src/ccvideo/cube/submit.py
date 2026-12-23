@@ -14,6 +14,10 @@ TRYING AGAIN needs no hand on state.json. A job whose files changed since its la
 itself, so an old film is never given for new inputs. A job that failed with the same files is tried again
 with `ccvideo cube submit <job folder> --retry`; the pieces already home are kept.
 
+A CAP OF ITS OWN: `--cap DOLLARS` is what the job's pods may cost from this call on, pods already running
+counted by their whole lifetime. A pod that does not fit is not rented, or ended at once when RunPod's real rate
+turns out not to fit. Without --cap only the daily cap holds.
+
 How a job goes:
   1. the job folder is checked here, before anything is rented (job.py);
   2. pods are rented (pods.py: the $10 daily cap, a lifetime on every pod, only cube-* pods);
@@ -139,6 +143,10 @@ def live(st):
     return [p for p in st["pods"] if p["status"] != "gone"]
 
 
+def gone_cost(st):
+    return sum(p.get("cost", 0) for p in st["pods"])
+
+
 def end_pod(st, pod, why):
     try:
         pods.terminate(pod["id"])
@@ -157,10 +165,12 @@ def pods_wanted(st):
     return 1 if all(s == "done" for s in states) else 0
 
 
-def rent_more(st):
-    """Rent the pods there is work for. False when RunPod had none free, True otherwise."""
+def rent_more(st, cap=None):
+    """Rent the pods there is work for. False when RunPod had none free, True otherwise. `cap`: what every pod of the
+    job, gone or live, may cost together."""
     while len(live(st)) < pods_wanted(st) and st["duds"] < DUD_PODS:
-        pod = pods.rent(st["job"], st["rents"] + 1, st["pod_minutes"])
+        left = None if cap is None else cap - gone_cost(st) - sum(x["rate"] * x["life_min"] / 60 for x in live(st))
+        pod = pods.rent(st["job"], st["rents"] + 1, st["pod_minutes"], left)
         if not pod:
             return False
         st["rents"] += 1
@@ -289,18 +299,19 @@ def finish(st, folder):
     return 1
 
 
-def submit(folder, retry=False):
+def submit(folder, retry=False, cap=None):
     folder, job = load(folder)
     st = begin(folder, job, retry)
     if st["phase"] in ("passed", "failed"):
         return finish(st, folder)
+    cap = None if cap is None else cap + gone_cost(st)       # the cap is for what comes; those pods are paid
     deadline = time.time() + CALL_SECONDS
     try:
         while True:
             pods.say("spent today $%.2f of $%.2f" % (pods.guard(), pods.DAILY_CAP))
             no_gpu = False
             if st["phase"] == "capture":
-                no_gpu = not rent_more(st)
+                no_gpu = not rent_more(st, cap)
                 for pod in live(st):
                     if pod["status"] == "booting":
                         boot(st, folder, pod)
