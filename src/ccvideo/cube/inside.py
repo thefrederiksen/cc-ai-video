@@ -1,6 +1,7 @@
 """What runs INSIDE the cube. No model, no judgement: it does what job.json says.
 
-  ccvideo cube capture <job folder> <first> <last>   capture pieces first..last (0-based) into pieces/
+  ccvideo cube capture <job folder> <first> <last>   make pieces first..last (0-based) into pieces/: a page
+                                                     recorded in browsers, or a scene list of footage drawn
   ccvideo cube join <job folder>                     join every piece, lay the narration once, run the gate
 
 The method is the life-story one (record.py, 1 Dec 2026), proven on the Brooks film and the AI News Show:
@@ -13,6 +14,7 @@ ccvideo render.
 `join` writes qa.json and qa.txt beside the film and exits 1 if the gate failed or anything skipped.
 """
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -21,7 +23,7 @@ from pathlib import Path
 from .. import targets
 from ..level import publish_chain
 from ..shell import probe
-from .job import bounds, frames_in, load
+from .job import bounds, frames_in, load, moves_in, scenes_of
 
 
 def sh(cmd):
@@ -55,10 +57,31 @@ def piece_path(folder, i):
     return folder / "pieces" / ("p%03d.mp4" % i)
 
 
+def draw_piece(folder, job, start, end, out):
+    """One piece of an illustrate job, picture only, at the target's size and its own final quality: the
+    join copies the picture, so it is encoded once."""
+    from ..illustrate import render as illus
+    target = targets.target(job["target"])
+    illus.set_size(target["width"], target["height"])
+    scenes, captions, overlays = scenes_of(folder, job)
+    # Only this piece's scenes: another pod draws the others, and their footage is not cut here.
+    scenes = [s for s in scenes if s["t1"] > start and s["t0"] < end]
+    illus.render(scenes, None, None, out, start, end, workers=job.get("workers", 64), captions=captions,
+                 crf=target["encode"]["crf"], overlays=overlays)
+    shutil.rmtree(out.parent / (out.stem + ".parts"))
+
+
+def record_piece(folder, job, start, end, out):
+    """One piece of a page-capture job, recorded in browsers."""
+    sh(["ccvideo", "capture", folder / job["page"], "--audio", capture_audio(folder, job), "--out", out,
+        "--start", "%.4f" % start, "--end", "%.4f" % end, "--target", job["target"],
+        "--fps", job["fps"], "--workers", job.get("workers", 64)])
+
+
 def capture(folder, first, last):
     folder, job = load(folder)
     pieces = pieces_of(folder, job)
-    audio = capture_audio(folder, job)
+    make = draw_piece if job["kind"] == "illustrate" else record_piece
     for i in range(int(first), min(int(last), len(pieces) - 1) + 1):
         target = piece_path(folder, i)
         if target.exists():
@@ -67,9 +90,8 @@ def capture(folder, first, last):
         s, e = pieces[i]
         t0 = time.time()
         tmp = target.with_suffix(".tmp.mp4")
-        sh(["ccvideo", "capture", folder / job["page"], "--audio", audio, "--out", tmp,
-            "--start", "%.4f" % s, "--end", "%.4f" % e, "--target", job["target"],
-            "--fps", job["fps"], "--workers", job.get("workers", 64)])
+        tmp.parent.mkdir(exist_ok=True)
+        make(folder, job, s, e, tmp)
         want, got = frames_in(s, e, float(job["fps"])), frames(tmp)
         if abs(got - want) > 1:
             sys.exit("PIECE %d has %d frames, expected %d" % (i, got, want))
@@ -111,11 +133,28 @@ def join(folder):
     return gate(folder, job, out)
 
 
+def our_moves(folder, job):
+    """[(start, end)] of the camera moves we made: over a screen, and the zooms into a recording. None when the
+    whole film is ours."""
+    if job["kind"] != "illustrate":
+        return None
+    return moves_in(scenes_of(folder, job)[0])
+
+
+def pages(folder, job):
+    """[(start, end)] of what stands still by its nature: recorded screens and tables."""
+    if job["kind"] != "illustrate":
+        return []
+    return [(el["t_in"], el.get("t_out", s["t1"])) for s in scenes_of(folder, job)[0] for el in s["elements"]
+            if el["type"] in ("recording", "table")]
+
+
 def gate(folder, job, out):
     """The full gate on the finished film. Exit 0 only when nothing failed and nothing skipped."""
     from ..qa.run import run_checks
     t0 = time.time()
-    results = run_checks(out, target=targets.target(job["target"]), script_path=folder / job["script"])
+    results = run_checks(out, target=targets.target(job["target"]), script_path=folder / job["script"],
+                         moves=our_moves(folder, job), picture=job["kind"] == "illustrate", stands=pages(folder, job))
     lines = ["%-4s %-9s %s" % (r["result"], r["check"], r["detail"]) for r in results]
     bad = [r for r in results if r["result"] in ("FAIL", "SKIP")]
     verdict = "PASS" if not bad else "FAIL"

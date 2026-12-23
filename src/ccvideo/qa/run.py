@@ -181,8 +181,15 @@ def tail_check(video, expected, model, fade, vocabulary=(), seconds=TAIL_SECONDS
 
 
 def run_checks(video, target=None, script_path=None, brand=None, speech=True,
-               model="base.en", words_policy="default", fade=None, steady=True):
-    """Run the gate. Returns a list of {check, result, detail}."""
+               model="base.en", words_policy="default", fade=None, steady=True, moves=None, picture=False,
+               stands=()):
+    """Run the gate. Returns a list of {check, result, detail}.
+
+    moves: [(start, end)] seconds of the camera moves WE made, when the rest of the picture is filmed
+    footage. A hand that held a camera is not our camera, and no rebuild changes it, so STEADY measures
+    those moves and says so. None measures the whole file. picture: also run PICTURE, for a film whose
+    every second must show something that moves. stands: [(start, end)] seconds of recorded screens and
+    tables, which may stand still longer than footage while somebody reads them."""
     video = Path(video)
     if not video.exists():
         raise SystemExit("no such file: %s" % video)
@@ -232,12 +239,32 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
     # STEADY - every camera move glides; none stops and jumps (see qa/steady.py). A file whose
     # camera never moves reads N/A, never PASS: nothing was measured.
     if shape["video"] and not audio_only:
-        if steady:
+        if moves is not None:
+            from .steady import check_ranges
+            verdict, detail = check_ranges(video, moves)
+            results.append({"check": "STEADY", "result": verdict, "detail": detail})
+        elif steady:
             from .steady import check as steady_check
             verdict, detail = steady_check(video)
             results.append({"check": "STEADY", "result": verdict, "detail": detail})
         else:
             skip("STEADY", "not run, so nothing here proves the picture does not shake.")
+
+    # PICTURE - no stretch of empty screen, none that stands still (qa/picture.py has the measure).
+    if picture:
+        from . import picture as pic
+        try:
+            seen = pic.score(*pic.measure(video), still_stretch=pic.FROZEN_STRETCH)
+            seen["still"] = pic.frozen(seen["still"], stands)
+        except SystemExit as e:
+            record("PICTURE", False, str(e))
+        else:
+            bad = ["%s %s for %.1fs" % (word, pic.clock(r["at"]), r["seconds"])
+                   for key, word in (("empty", "empty at"), ("thin", "almost empty at"), ("still", "frozen at"))
+                   for r in seen[key]]
+            record("PICTURE", not bad, "; ".join(bad) or "%.1fs looked at: never empty for %gs, never frozen for %gs%s"
+                   % (seen["duration"], pic.EMPTY_STRETCH, pic.FROZEN_STRETCH,
+                      ", a page to read never for %gs" % pic.STILL_STRETCH if stands else ""))
 
     # DRIFT - the audio and video run for the same length.
     if shape["audio_duration"] is not None:
@@ -303,6 +330,7 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
         record("SPEECH", ratio >= SPEECH_PASS,
                "%d%% of the script's words heard back out of the render" % round(ratio * 100),
                warn=SPEECH_WARN <= ratio < SPEECH_PASS)
+        results[-1]["heard"] = heard_text       # what a viewer hears, for whoever judges the film
 
         verdict, detail = tail_check(video, spoken_from_script(script_path), model,
                                      targets.JOIN_FADE if fade is None else fade)
