@@ -44,7 +44,7 @@ CALL_SECONDS = 480
 POLL_SECONDS = 20
 GPU_WAIT_MINUTES = 30
 DUD_PODS = 3             # this many pods rented that never started, and the job stops
-BOOT_MINUTES = 15
+BOOT_MINUTES = 7         # the slowest good pod on record took 4:40, on a community host (Dec 2026), the image's download included
 CHUNK_ATTEMPTS = 2
 EXCLUDE = ("./cube", "./pieces", "./qa.txt", "./qa.json")
 

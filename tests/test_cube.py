@@ -340,12 +340,44 @@ def test_pods_that_never_start_stop_the_job_after_three_and_a_retry_needs_no_han
 def test_a_pod_that_never_starts_costs_no_more_than_its_lifetime(working, clock, folder, monkeypatch):
     """Its lifetime is held inside a container that never came up: a pod with 9 minutes to live was paid for 13."""
     working(FakeRunPod())
-    rewrite(folder, pods=1, pod_minutes=9)
+    rewrite(folder, pods=1, pod_minutes=4)
     monkeypatch.setattr(pods, "reach", lambda pod: False)
     while submit.submit(folder) == submit.PARTIAL:
         pass
     ended = pods.ledger()["days"][pods.today()]
-    assert len(ended) == 3 and all(9 <= row["minutes"] < 10.5 for row in ended), [row["minutes"] for row in ended]
+    assert len(ended) == 3 and all(4 <= row["minutes"] < 5 for row in ended), [row["minutes"] for row in ended]
+
+
+def test_a_pod_that_does_not_start_is_given_up_a_little_after_the_slowest_good_one(working, clock, folder, monkeypatch):
+    """Good pods were ready after 148 to 280 s, the slowest on community hosts. One that never started was paid for its whole lifetime."""
+    working(FakeRunPod())
+    rewrite(folder, pods=1, pod_minutes=60)
+    monkeypatch.setattr(pods, "reach", lambda pod: clock.t - pod["t0"] >= 280 and pod.setdefault("ready_s", 280) > 0)
+    assert submit.submit(folder) == 0 and state(folder)["duds"] == 0, "the slowest good one is waited for"
+    submit.state_path(folder).unlink()
+    pods.LEDGER.unlink()
+    monkeypatch.setattr(pods, "reach", lambda pod: False)
+    while submit.submit(folder) == submit.PARTIAL:
+        pass
+    ended = pods.ledger()["days"][pods.today()]
+    assert len(ended) == 3 and all(7 <= row["minutes"] < 8 for row in ended), [row["minutes"] for row in ended]
+
+
+def test_a_machine_without_the_resources_is_no_stock_and_the_next_offer_is_tried(account):
+    fake = account(FakeRunPod())
+    real = fake.__call__
+    asked = []
+
+    def first_refused(query):
+        if "podFindAndDeployOnDemand" in query:
+            asked.append(query)
+            if len(asked) == 1:
+                raise RuntimeError('RunPod API error: [{"message": "This machine does not have the resources to deploy your pod. '
+                                   'Please try a different machine", "path": ["podFindAndDeployOnDemand"]}]')
+        return real(query)
+    account(first_refused)
+    assert pods.rent("t", 1, 60)["id"] == "p1"
+    assert len(asked) == 2 and pods.OFFERS[1][1] in asked[1]
 
 
 def test_a_retry_keeps_the_pieces_already_home(working, clock, folder):

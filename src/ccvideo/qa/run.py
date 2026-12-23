@@ -182,12 +182,13 @@ def tail_check(video, expected, model, fade, vocabulary=(), seconds=TAIL_SECONDS
 
 def run_checks(video, target=None, script_path=None, brand=None, speech=True,
                model="base.en", words_policy="default", fade=None, steady=True, moves=None, picture=False,
-               stands=()):
+               stands=(), bare=None):
     """Run the gate. Returns a list of {check, result, detail}.
 
     moves: [(start, end)] seconds of the camera moves WE made, when the rest of the picture is filmed
     footage. A hand that held a camera is not our camera, and no rebuild changes it, so STEADY measures
-    those moves and says so. None measures the whole file. picture: also run PICTURE, for a film whose
+    those moves and says so. None measures the whole file. bare: the picture without the words on it, for
+    those moves (see steady.check_ranges). picture: also run PICTURE, for a film whose
     every second must show something that moves. stands: [(start, end)] seconds of recorded screens and
     tables, which may stand still longer than footage while somebody reads them."""
     video = Path(video)
@@ -241,7 +242,7 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
     if shape["video"] and not audio_only:
         if moves is not None:
             from .steady import check_ranges
-            verdict, detail = check_ranges(video, moves)
+            verdict, detail = check_ranges(video, moves, bare)
             results.append({"check": "STEADY", "result": verdict, "detail": detail})
         elif steady:
             from .steady import check as steady_check

@@ -25,6 +25,8 @@ from ..level import publish_chain
 from ..shell import probe
 from .job import bounds, frames_in, load, moves_in, scenes_of
 
+WORDS_EDGE = 8          # pixels around a label or a caption that count as covered by it
+
 
 def sh(cmd):
     subprocess.run([str(c) for c in cmd], check=True)
@@ -149,12 +151,38 @@ def pages(folder, job):
             if el["type"] in ("recording", "table")]
 
 
+def bare_picture(folder, job):
+    """bare(t) for steady.check_ranges: the grey picture at t without its label, clock, line and caption, and where
+    those lie on it. Drawn by the code that drew the film. None when the whole film is a page's own."""
+    if job["kind"] != "illustrate":
+        return None
+    import numpy as np
+    from PIL import ImageChops, ImageFilter
+    from ..illustrate import render as illus
+    target = targets.target(job["target"])
+    illus.set_size(target["width"], target["height"])
+    scenes, captions, overlays = scenes_of(folder, job)
+    moves = moves_in(scenes)
+    scenes = [s for s in scenes if any(s["t0"] < b and s["t1"] > a for a, b in moves)]
+    illus.prepare_clips(scenes)
+    canvas = illus.Canvas(captions=captions, overlays=overlays)
+
+    def bare(t):
+        under = canvas.picture(scenes, t)
+        apart = ImageChops.difference(under, canvas.words(under.copy(), scenes, t)).convert("L")
+        # A few pixels more than the words: the encoder smears their edge into the picture around them.
+        covered = apart.point([0] + [255] * 255).filter(ImageFilter.BoxBlur(WORDS_EDGE))
+        return np.asarray(under.convert("L"), np.float32), np.asarray(covered) > 0
+    return bare
+
+
 def gate(folder, job, out):
     """The full gate on the finished film. Exit 0 only when nothing failed and nothing skipped."""
     from ..qa.run import run_checks
     t0 = time.time()
     results = run_checks(out, target=targets.target(job["target"]), script_path=folder / job["script"],
-                         moves=our_moves(folder, job), picture=job["kind"] == "illustrate", stands=pages(folder, job))
+                         moves=our_moves(folder, job), picture=job["kind"] == "illustrate", stands=pages(folder, job),
+                         bare=bare_picture(folder, job))
     lines = ["%-4s %-9s %s" % (r["result"], r["check"], r["detail"]) for r in results]
     bad = [r for r in results if r["result"] in ("FAIL", "SKIP")]
     verdict = "PASS" if not bad else "FAIL"
