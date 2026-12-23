@@ -332,10 +332,10 @@ def test_a_recording_that_cannot_be_shown_is_named(recorded, change_, said):
 
 
 def test_a_job_with_a_bad_recording_is_refused_before_a_pod_is_rented(recorded):
-    el = {"type": "recording", "path": "rec.mkv", "start": 0, "end": 3, "from_box": [0, 0, 300], "to_box": [400, 0, 300], "zoom_at": 2.2}
+    el = {"type": "recording", "path": "rec.mkv", "start": 0, "end": 3, "from_box": [0, 0, 300], "to_box": [400, 0, 300], "zoom_at": 2.0}
     change(recorded, "scenes.json", lambda s: s["scenes"][1].update(elements=[el]))
     f, j = cubejob.load(recorded)
-    assert inside.our_moves(f, j) == [(2.2, 2.2 + render.ZOOM)] and inside.pages(f, j) == [(2.0, 5.0)]
+    assert inside.our_moves(f, j) == [(2.0, 2.0 + render.ZOOM)] and inside.pages(f, j) == [(2.0, 5.0)]
     change(recorded, "scenes.json", lambda s: s["scenes"][1]["elements"][0].update(end=9))
     with pytest.raises(SystemExit, match="scene 1: 9.00 s of recording at 1x"):
         cubejob.load(recorded)
