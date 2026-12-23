@@ -303,6 +303,18 @@ def test_the_speed_is_always_shown_and_the_clock_runs_in_the_recordings_own_time
     assert said == [], "at its own speed it carries no speed"
 
 
+@pytest.mark.parametrize("change_, plate", [
+    (dict(seconds=2.0, start=12.0, end=20.0, speed=4.0, clock_from=-4.4), "4x speed  |  job time 0:22"),
+    (dict(seconds=2.0, start=12.0, end=14.0, clock_from=10.0), "job time 0:03"),
+    (dict(), None),
+])
+def test_the_corner_can_say_in_words_what_its_numbers_are(recorded, monkeypatch, change_, plate):
+    said = []
+    monkeypatch.setattr(render.Canvas, "tag", lambda self, img, text, *a, **k: said.append(text) or 0)
+    render.Canvas().frame(recording(recorded, corner="words", **change_), 1.5)
+    assert said == ([plate] if plate else [])
+
+
 def test_the_corner_tags_stay_inside_the_frame_and_off_each_other(recorded):
     for size in ((1920, 1080), (1080, 1920)):
         render.set_size(*size)
@@ -324,6 +336,7 @@ def test_the_corner_tags_stay_inside_the_frame_and_off_each_other(recorded):
     (dict(from_box=[900, 0, 640]), "leaves the 1280x720 picture"),
     (dict(clock_from=1.0), "clock_from 1 must be"),
     (dict(start=12.0, end=20.0, speed=4.0), "at 4x without a clock"),
+    (dict(corner="word"), "corner 'word' is not one of: numbers, words"),
 ])
 def test_a_recording_that_cannot_be_shown_is_named(recorded, change_, said):
     with pytest.raises(SystemExit) as e:

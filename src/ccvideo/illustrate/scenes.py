@@ -29,7 +29,8 @@ Pictures that are words to read:
       in an upright film, two regions of it at once, one above the other, with the caption between them
       seconds start to end of a screen recording. A speed over 1 is always shown ("8x"); clock_from is the second
       of the recording at which its clock reads 0:00, below 0 when the job began before the recording did. It must be
-      there when the recording is sped up or shown more than once, the same in every shot of it. The camera holds from_box and goes to to_box on zoom_at
+      there when the recording is sped up or shown more than once, the same in every shot of it. The camera holds from_box and goes to to_box on zoom_at.
+      "corner": "words" writes "4x speed | job time 0:56" on one plate; without it the plates read "4x" and "0:56"
   {"type": "table", "head": [...], "items": [{"at", "cells": [...]}]}
 Boxes are in the picture's own pixels, a camera's as [x, y, width]; the height follows the frame's shape,
 or that of its part of a stack (render.STACK).
