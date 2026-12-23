@@ -46,7 +46,8 @@ OFFERS = [
     ("SECURE", "NVIDIA RTX A5000", 0.40),
 ]
 # How RunPod says it has none of an offer free, in lower case. Any other error is a real one.
-NO_STOCK = ("no longer any instances available", "not available", "no instances", "supply_constraint")
+NO_STOCK = ("no longer any instances available", "not available", "no instances", "supply_constraint",
+            "does not have the resources to deploy")
 MIN_VCPU = int(os.environ.get("CCVIDEO_CUBE_MIN_VCPU", "8"))
 SSH_OPTS = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
             "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30"]

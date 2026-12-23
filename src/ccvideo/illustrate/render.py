@@ -1101,9 +1101,13 @@ class Canvas:
     # ------------------------------------------------------------------ frame
 
     def frame(self, scenes, t):
+        return self.words(self.picture(scenes, t), scenes, t)
+
+    def words(self, img, scenes, t):
+        """Everything that lies on the picture and does not move with it: line, label, speed, clock and caption."""
         shown = [el for s in scenes if s["t0"] <= t < s["t1"] for el in s["elements"]]
         stacked = next((stack_views(el["path"]) for el in shown if "stack" in el), None)
-        return self.caption(self.corners(self.line(self.picture(scenes, t), t), scenes, t), t,
+        return self.caption(self.corners(self.line(img, t), scenes, t), t,
                             plate=any(el["type"] in PAGES or not el.get("scrim", True) for el in shown),
                             strip=(stacked[0][1] + stacked[0][3], stacked[1][1]) if stacked else None)
 

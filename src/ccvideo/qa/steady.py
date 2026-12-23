@@ -43,6 +43,7 @@ FAILS. The threshold is calibrated on renders known to be smooth and known to sh
 is in tests/test_steady.py.
 """
 
+import math
 import subprocess
 import tempfile
 
@@ -158,8 +159,8 @@ def _robust_camera(pts, mvs, cx, cy, extent):
     return None
 
 
-def camera_track(path):
-    """Per frame step: the camera's (tx, ty, s); None where no single camera explains the
+def camera_track(path, alter=None):
+    """`alter`(n, frame) gives the frame to measure in the place of frame n. Per frame step: the camera's (tx, ty, s); None where no single camera explains the
     frame (the screen changed under a still camera, or too little to follow); CUT where nearly
     every patch lost its match. Returns (steps, frames_read, size)."""
     try:
@@ -175,6 +176,8 @@ def camera_track(path):
     cx, cy = w / 2.0, h / 2.0
     steps, prev, count = [], None, 0
     for frame in grey_frames(path, w, h):
+        if alter:
+            frame = alter(count, frame)
         count += 1
         specs = []
         for (x, y) in centres:
@@ -326,11 +329,11 @@ def _rms(values):
     return float(np.sqrt(np.mean(values * values)))
 
 
-def check(path, fastest=GLIDE_MAX):
+def check(path, fastest=GLIDE_MAX, alter=None):
     """(verdict, detail) for qa: PASS, FAIL, WARN for a recorded scroll, or N/A when the camera
     never moves."""
     try:
-        result = measure(path, fastest)
+        result = measure(path, fastest, alter)
     except SystemExit as exc:
         return "FAIL", str(exc)
     return result["verdict"], result["detail"]
@@ -340,15 +343,27 @@ EDGE = 0.6      # seconds at each end of a move left out: the picture is fading 
 MIN_MOVE = 2 * EDGE + 1.0       # a shorter move leaves less than the second a glide needs to be scored
 
 
-def check_ranges(path, ranges):
+def uncovered(bare, first, fps):
+    """What camera_track measures of a film whose frame `first` it starts at: the film's own pixels, and only where words
+    lie on the picture the bare picture under them. A label or a caption stands still while the camera moves, and
+    hides it from the patches it covers."""
+    def alter(n, frame):
+        under, covered = bare((first + n) / fps)
+        return np.where(covered, under, frame).astype(np.float32)
+    return alter
+
+
+def check_ranges(path, ranges, bare=None):
     """(verdict, detail) for the camera moves in `ranges` [(start, end)] of a film, each cut out of the
     finished file and measured on its own. No ranges is N/A: the film has no camera move of ours. A move of
-    ours too short to measure is a SKIP: nobody looked at it, so nothing says it does not shake."""
+    ours too short to measure is a SKIP: nobody looked at it, so nothing says it does not shake.
+    bare(t): (the grey picture at t without the words on it, where they cover it), for a film that has any."""
     if not ranges:
         return "N/A", ("the film has no camera move of ours; footage keeps the movement it was filmed with, "
                        "and that is not measured - not a pass")
     worst, said = "N/A", []
     order = ["N/A", "PASS", "WARN", "SKIP", "FAIL"]
+    fps = probe(path).get("fps") or 30.0
     with tempfile.TemporaryDirectory() as tmp:
         for n, (a, b) in enumerate(ranges):
             if b - a < MIN_MOVE - 0.001:
@@ -357,13 +372,14 @@ def check_ranges(path, ranges):
                 worst = max(worst, "SKIP", key=order.index)
                 continue
             part = "%s/move%d.mkv" % (tmp, n)
+            first = math.ceil((a + EDGE) * fps - 0.001)         # sought half a frame early, so it is exactly this one
             done = subprocess.run(budget.ffmpeg(
-                ["ffmpeg", "-v", "error", "-ss", "%.3f" % (a + EDGE), "-t", "%.3f" % (b - a - 2 * EDGE),
+                ["ffmpeg", "-v", "error", "-ss", "%.4f" % max(0.0, (first - 0.5) / fps), "-t", "%.3f" % (b - a - 2 * EDGE),
                  "-i", str(path), "-an", "-c:v", "ffv1", part]), capture_output=True, text=True)
             # The range is one move of ours and holds no cut, so a fast frame in it is the move: a zoom that crosses
             # the screen in two seconds passes GLIDE_MAX at its middle, where it would be taken for a cut.
             verdict, detail = ("FAIL", "could not be cut out: " + done.stderr.strip()[-200:]) \
-                if done.returncode else check(part, fastest=np.inf)
+                if done.returncode else check(part, fastest=np.inf, alter=uncovered(bare, first, fps) if bare else None)
             if verdict == "N/A":        # we know the camera moved: not finding it is not having measured it
                 verdict = "SKIP"
             said.append("%s-%s %s: %s" % (_clock(a), _clock(b), verdict, detail))
@@ -371,9 +387,9 @@ def check_ranges(path, ranges):
     return worst, "our own camera moves only - " + "; ".join(said)
 
 
-def measure(path, fastest=GLIDE_MAX):
+def measure(path, fastest=GLIDE_MAX, alter=None):
     """{frames, glides, glide_seconds, worst_glide, verdict, detail} for a video file."""
-    steps, count, size = camera_track(path)
+    steps, count, size = camera_track(path, alter)
     if count < 2:
         return {"frames": count, "glides": [], "glide_seconds": 0.0, "verdict": "FAIL",
                 "detail": "read %d frames from %s, so nothing could be measured" % (count, path)}

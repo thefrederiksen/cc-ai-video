@@ -362,6 +362,72 @@ def test_a_zoom_into_a_recording_glides_and_ends_on_its_region(folder, tmp_path)
     assert verdict == "PASS", detail
 
 
+def a_zoom_under_words(folder, monkeypatch, tremble=0.0):
+    """(film, its moves, bare) as the gate gets them, seconds from 1.5 on: a recording with pale things to follow in five
+    places only, three of them where the label, the clock and the caption stand still, white on black. tremble: the camera goes to
+    and fro, that part of its way each frame."""
+    img = Image.new("RGB", (1920, 1080), "white")
+    d = ImageDraw.Draw(img)
+    rng = np.random.default_rng(7)
+    for x, y in ((0, 0), (1400, 0), (760, 700), (760, 0), (760, 400)):
+        for _ in range(500):
+            a, b = x + int(rng.integers(0, 480)), y + int(rng.integers(0, 360))
+            d.rectangle((a, b, a + int(rng.integers(4, 30)), b + int(rng.integers(3, 12))), fill=int(rng.integers(190, 240)) * 0x010101)
+    img.save(folder / "rec.png")
+    ff("-loop", "1", "-framerate", "30", "-t", "5", "-i", folder / "rec.png", "-pix_fmt", "yuv420p", "-crf", "8", folder / "rec.mkv")
+    (folder / "rec.png").unlink()
+    el = {"type": "recording", "path": "rec.mkv", "start": 0, "end": 5, "from_box": [0, 0, 1920], "to_box": [240, 135, 1440],
+          "zoom_at": 1.0, "clock_from": 0}
+    (folder / "scenes.json").write_text(json.dumps({
+        "scenes": [{"at": 0, "leave": 0, "elements": [el]}],
+        "overlays": [{"type": "label", "t0": 0, "t1": 5, "text": "Demo: a made-up company, all of it"}],
+        "captions": [{"t0": 0.2, "t1": 4.8, "text": "a caption that stands still while the camera moves"}]}))
+    change(folder, "job.json", lambda j: j.update(target="youtube"))
+    f, j = cubejob.load(folder)
+    asked = {}
+    monkeypatch.setattr(qarun, "run_checks", lambda out, **k: asked.update(k) or [])
+    glide = render.ease_move
+    if tremble:
+        monkeypatch.setattr(render, "ease_move", lambda k: glide(k) + (
+            0 if k <= 0 or k >= 1 else tremble * (-1) ** int(round(k * render.ZOOM * render.FPS))))
+    render.set_size(1920, 1080)
+    scenes, captions, overlays = inside.scenes_of(f, j)
+    render.render(scenes, None, None, folder / "zoom.mp4", 1.5, 3.5, captions=captions, overlays=overlays, crf=18)
+    monkeypatch.setattr(render, "ease_move", glide)
+    inside.gate(f, j, folder / "zoom.mp4")
+    assert asked["moves"] == [(1.0, 1.0 + render.ZOOM)]
+    return folder / "zoom.mp4", [(a - 1.5, b - 1.5) for a, b in asked["moves"]], lambda t: asked["bare"](t + 1.5)
+
+
+def test_a_zoom_is_measured_without_the_words_that_stand_still_on_it(folder, monkeypatch):
+    """The label, the clock and the caption hid the camera, and a film with a good zoom was refused twice: 23 Dec 2026."""
+    film, moves, bare = a_zoom_under_words(folder, monkeypatch)
+    assert steady.check_ranges(film, moves)[0] == "SKIP", "with the words on it there is nothing to measure"
+    verdict, detail = steady.check_ranges(film, moves, bare)
+    assert verdict == "PASS" and "1 glides" in detail, detail
+
+
+def test_a_zoom_that_trembles_still_fails_without_its_words(folder, monkeypatch):
+    """The film's own pixels are measured: the drawing it is compared with glides, and the file does not."""
+    film, moves, bare = a_zoom_under_words(folder, monkeypatch, tremble=0.02)
+    verdict, detail = steady.check_ranges(film, moves, bare)
+    assert verdict == "FAIL" and "shaking" in detail, detail
+
+
+def test_only_what_lies_under_the_words_is_taken_from_the_drawing(folder, monkeypatch):
+    f, j = cubejob.load(folder)
+    under, covered = inside.bare_picture(f, j)(3.0)
+    assert not covered.any(), "nothing is written on this picture"
+    change(folder, "scenes.json", lambda s: s.update(overlays=[{"type": "label", "t0": 2, "t1": 5, "text": "Demo"}]))
+    under, covered = inside.bare_picture(f, j)(3.0)
+    y, x = np.nonzero(covered)
+    assert 0.005 < covered.mean() < 0.05 and y.max() < 260 and x.max() < 400
+    alter = steady.uncovered(lambda t: (under, covered), 0, 30.0)
+    film = np.full(under.shape, 77.0, np.float32)
+    assert (alter(0, film)[~covered] == 77).all() and (alter(0, film)[covered] == under[covered]).all()
+    assert inside.bare_picture(f, dict(j, kind="page-capture")) is None
+
+
 # ---- a marked quote, a table, a plain line ---------------------------------------------------------------
 
 def test_a_mark_is_drawn_over_its_quote_and_nowhere_else(folder):
