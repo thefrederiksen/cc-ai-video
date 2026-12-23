@@ -337,6 +337,17 @@ def test_pods_that_never_start_stop_the_job_after_three_and_a_retry_needs_no_han
     assert submit.submit(folder, retry=True) == 0
 
 
+def test_a_pod_that_never_starts_costs_no_more_than_its_lifetime(working, clock, folder, monkeypatch):
+    """Its lifetime is held inside a container that never came up: a pod with 9 minutes to live was paid for 13."""
+    working(FakeRunPod())
+    rewrite(folder, pods=1, pod_minutes=9)
+    monkeypatch.setattr(pods, "reach", lambda pod: False)
+    while submit.submit(folder) == submit.PARTIAL:
+        pass
+    ended = pods.ledger()["days"][pods.today()]
+    assert len(ended) == 3 and all(9 <= row["minutes"] < 10.5 for row in ended), [row["minutes"] for row in ended]
+
+
 def test_a_retry_keeps_the_pieces_already_home(working, clock, folder):
     fake = working(FakeRunPod(), gate=1)
     assert submit.submit(folder) == 1

@@ -195,7 +195,8 @@ def boot(st, folder, pod):
         pods.say("%s ready %ds after rent; sending the job" % (pod["name"], pod["ready_s"]))
         pods.send_folder(pod, folder, remote_dir(st), EXCLUDE)
         pod["status"] = "idle"
-    elif time.time() - pod["t0"] > BOOT_MINUTES * 60:
+    elif time.time() - pod["t0"] > min(BOOT_MINUTES, pod["life_min"]) * 60:
+        # The lifetime is held by the container itself, and this one never came up: nothing else would end the pod.
         st["duds"] += 1
         end_pod(st, pod, "never started")
 
