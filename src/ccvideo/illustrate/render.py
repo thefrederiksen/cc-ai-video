@@ -1142,15 +1142,26 @@ def line_layout(text, font=_font, frame=None):
     """(font, rows, step) of a plain line; SystemExit when it needs more rows than a glance takes."""
     fw, fh = frame or (W, H)
     size = 88 if fh > fw else 92
-    f, room, rows, row = font(size, "head"), fw - (140 if fh > fw else 360), [], ""
-    for word in text.split():
-        trial = (row + " " + word).strip()
-        if row and f.getlength(trial) > room:
-            rows.append(row)
-            row = word
-        else:
-            row = trial
-    rows.append(row)
+    f, room = font(size, "head"), fw - (140 if fh > fw else 360)
+
+    def broken(width):
+        rows, row = [], ""
+        for word in text.split():
+            trial = (row + " " + word).strip()
+            if row and f.getlength(trial) > width:
+                rows.append(row)
+                row = word
+            else:
+                row = trial
+        return rows + [row]
+
+    # The narrowest rows that are no more in number: no single word is left on the last one.
+    rows = broken(room)
+    for width in range(int(room), 0, -20):
+        tight = broken(width)
+        if len(tight) > len(rows) or max(f.getlength(r) for r in tight) > width:
+            break
+        rows = tight
     if len(rows) > (LINE_ROWS + 1 if fh > fw else LINE_ROWS) or max(f.getlength(r) for r in rows) > room:
         raise SystemExit("the line %r is too long to read at a glance" % text)
     return f, rows, int(size * 1.22)

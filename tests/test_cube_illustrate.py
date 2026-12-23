@@ -410,6 +410,12 @@ def test_a_table_too_big_to_read_on_a_phone_is_refused():
         render.table_layout(dict(TABLE, items=[{"cells": ["a"]}]))
 
 
+def test_a_line_on_two_rows_leaves_no_word_alone():
+    _, rows, _ = render.line_layout("No keys to the kingdom on day one.", frame=(1920, 1080))
+    assert " ".join(rows) == "No keys to the kingdom on day one." and len(rows) == 2 and len(rows[1].split()) > 2
+    assert render.line_layout("One task at a time.", frame=(1920, 1080))[1] == ["One task at a time."]
+
+
 def test_a_line_stands_through_a_change_of_picture_and_goes_when_its_time_is_up(folder):
     s = [{"t0": 0.0, "t1": 1.0, "bg": "dark", "leave": 0, "elements": [TABLE]}, {"t0": 1.0, "t1": 3.0, "bg": "light", "leave": 0, "elements": [TABLE]}]
     c, plain = render.Canvas(overlays=[{"type": "line", "t0": 0.0, "t1": 2.0, "text": "One task at a time."}]), render.Canvas()
