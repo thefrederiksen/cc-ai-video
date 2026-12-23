@@ -212,6 +212,18 @@ def test_a_move_too_short_to_measure_is_never_passed_over(folder, tmp_path):
         cubejob.load(folder)
 
 
+def test_a_fast_move_of_ours_is_measured_and_one_that_was_not_found_is_no_pass(folder, tmp_path):
+    """A pan across a desktop in 2.4 s passes 12 px a frame at its middle and was taken for a cut: STEADY said N/A for
+    it, and PASS for the film because another move was measured. Found by the first rented render, 22 Dec 2026."""
+    el = dict(type="screen", path=str(folder / "page.png"), from_box=[0, 0, 1200], to_box=[800, 0, 1200], t_in=0.0, enter=0)
+    render.render([{"t0": 0.0, "t1": 2.4, "bg": "dark", "leave": 0, "elements": [el]}], None, None, tmp_path / "fast.mp4", 0.0, 2.4)
+    verdict, detail = steady.check_ranges(tmp_path / "fast.mp4", [(0.0, 2.4)])
+    assert verdict == "PASS" and "1 glides" in detail, detail
+    ff("-loop", "1", "-i", folder / "page.png", "-t", "3", "-r", "30", "-vf", "scale=1920:1080", "-pix_fmt", "yuv420p", tmp_path / "still.mp4")
+    verdict, detail = steady.check_ranges(tmp_path / "still.mp4", [(0.0, 3.0)])
+    assert verdict == "SKIP" and "no camera move found" in detail
+
+
 def test_the_gate_fails_a_film_whose_move_nobody_measured(folder, monkeypatch):
     f, j = cubejob.load(folder)
     monkeypatch.setattr(inside, "moves_in", lambda *a: [(3.0, 5.0)])
@@ -380,6 +392,12 @@ def test_the_rows_of_a_table_arrive_one_at_a_time_and_none_is_moved_by_the_next(
         assert len(first) and len(second) and second.min() > first.max()
         caption = 0.66 if size[1] > size[0] else 0.84
         assert second.max() < size[1] * caption, "clear of the caption"
+
+
+def test_a_short_table_is_spread_over_the_frame():
+    for frame, room in (((1920, 1080), 1620), ((1080, 1920), 960)):
+        size, cols, *_ = render.table_layout(TABLE, frame=frame)
+        assert size >= 60 and room * 0.6 < sum(cols) <= room + 0.01
 
 
 def test_a_table_too_big_to_read_on_a_phone_is_refused():

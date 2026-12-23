@@ -58,7 +58,7 @@ MARKER, MARK_SECONDS = (255, 226, 74), 0.6    # the marker pen over a quote, and
 LINE_DARK = 0.86     # how much of the picture goes behind a plain line
 LINE_ROWS = 3
 TABLE_WIDE, TABLE_UPRIGHT = (150, 130, 1620, 720), (60, 380, 960, 800)      # x, y, w, h: clear of label and caption
-TABLE_SIZES = {"wide": (76, 44), "upright": (64, 38)}        # the letters: the largest, and the smallest a phone reads
+TABLE_SIZES = {"wide": (88, 44), "upright": (84, 38)}        # the letters: the largest, and the smallest a phone reads
 
 
 def _mix(a, b, k):
@@ -192,6 +192,8 @@ def recording_problems(el, seconds, shape, frame=None):
         p.append("clock_from %g must be a second of the recording at or before its start" % float(el["clock_from"]))
     if ("to_box" in el) != ("zoom_t" in el):
         p.append("a zoom needs both to_box and zoom_at")
+    elif "to_box" in el and el["to_box"] == el.get("from_box"):
+        p.append("the zoom goes nowhere: from_box and to_box are the same")
     elif "zoom_t" in el and not el["t_in"] - 0.001 <= el["zoom_t"] <= el["t_in"] + seconds - ZOOM + 0.001:
         p.append("the zoom takes %g s and does not fit between %.2f and the scene's end" % (ZOOM, el["zoom_t"]))
     try:
@@ -1169,6 +1171,9 @@ def table_layout(el, font=_font, frame=None):
         cols[-1] -= size * 1.1
         head_h, row_h = size * 1.7, size * 1.9
         if sum(cols) <= room_w and head_h + row_h * len(rows) <= room_h:
+            # A short table is spread over the frame, or it is a few small words on an empty page.
+            for i in range(len(cols) - 1):
+                cols[i] += min((room_w - sum(cols)) / (len(cols) - 1 - i), size * 2.5)
             return size, cols, head_h, row_h
     raise SystemExit("the table %r is too wide or too long to read: fewer words, columns or rows" % (head,))
 

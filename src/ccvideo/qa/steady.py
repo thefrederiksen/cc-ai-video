@@ -203,7 +203,7 @@ def _corners(w, h):
     return [(w * 0.1, h * 0.1), (w * 0.9, h * 0.1), (w * 0.1, h * 0.9), (w * 0.9, h * 0.9)]
 
 
-def score_track(steps, size, fps=30.0):
+def score_track(steps, size, fps=30.0, fastest=GLIDE_MAX):
     """The glides in a camera track and each one's unevenness. Returns a list of
     {start, end, frames, score, worst: [(second, score)]} in frame indices / seconds."""
     w, h = size
@@ -228,7 +228,7 @@ def score_track(steps, size, fps=30.0):
     # A cut, a page change or a scroll is a step far out of line with the glide around it.
     # It splits the track; a frame with no camera is only a gap inside a stretch.
     med = float(np.median(mag[known])) if known.any() else 0.0
-    cut |= known & ((mag > GLIDE_MAX) | ((mag > 3.0) & (mag > 4 * max(med, 0.05))))
+    cut |= known & ((mag > fastest) | ((mag > 3.0) & (mag > 4 * max(med, 0.05))))
     win = int(round(fps))
     kern = np.ones(win)
     glides = []
@@ -248,7 +248,7 @@ def score_track(steps, size, fps=30.0):
         speed = np.hypot(avg[..., 0], avg[..., 1]).mean(axis=1)
         # A frame is scored when it is measured, the camera is gliding around it, and at
         # least half the second around it was measured too.
-        moving = good & (speed > GLIDE_MIN) & (speed < GLIDE_MAX) & (cnt >= win / 2)
+        moving = good & (speed > GLIDE_MIN) & (speed < fastest) & (cnt >= win / 2)
         # Glides are the runs of scored frames, allowing short gaps (typing under a still
         # camera for a few frames) inside one glide.
         idx = np.nonzero(moving)[0]
@@ -326,11 +326,11 @@ def _rms(values):
     return float(np.sqrt(np.mean(values * values)))
 
 
-def check(path):
+def check(path, fastest=GLIDE_MAX):
     """(verdict, detail) for qa: PASS, FAIL, WARN for a recorded scroll, or N/A when the camera
     never moves."""
     try:
-        result = measure(path)
+        result = measure(path, fastest)
     except SystemExit as exc:
         return "FAIL", str(exc)
     return result["verdict"], result["detail"]
@@ -362,21 +362,25 @@ def check_ranges(path, ranges):
                 ["ffmpeg", "-v", "error", "-ss", "%.3f" % (a + EDGE), "-t", "%.3f" % (b - a - 2 * EDGE),
                  "-i", str(path), "-an"] + (["-vf", "crop=%d:%d:%d:%d" % (part_of[0][2:] + part_of[0][:2])] if part_of else [])
                 + ["-c:v", "ffv1", part]), capture_output=True, text=True)
+            # The range is one move of ours and holds no cut, so a fast frame in it is the move: a zoom that crosses
+            # the screen in two seconds passes GLIDE_MAX at its middle, where it would be taken for a cut.
             verdict, detail = ("FAIL", "could not be cut out: " + done.stderr.strip()[-200:]) \
-                if done.returncode else check(part)
+                if done.returncode else check(part, fastest=np.inf)
+            if verdict == "N/A":        # we know the camera moved: not finding it is not having measured it
+                verdict = "SKIP"
             said.append("%s-%s %s: %s" % (_clock(a), _clock(b), verdict, detail))
             worst = max(worst, verdict, key=order.index)
     return worst, "our own camera moves only - " + "; ".join(said)
 
 
-def measure(path):
+def measure(path, fastest=GLIDE_MAX):
     """{frames, glides, glide_seconds, worst_glide, verdict, detail} for a video file."""
     steps, count, size = camera_track(path)
     if count < 2:
         return {"frames": count, "glides": [], "glide_seconds": 0.0, "verdict": "FAIL",
                 "detail": "read %d frames from %s, so nothing could be measured" % (count, path)}
     fps = probe(path).get("fps") or 30.0     # read once already by camera_track
-    glides = score_track(steps, size, fps)
+    glides = score_track(steps, size, fps, fastest)
     seconds = sum(g["frames"] for g in glides) / fps
     if not glides:
         return {"frames": count, "glides": [], "glide_seconds": 0.0, "verdict": "N/A",
@@ -415,7 +419,7 @@ def main(argv=None):
     import sys
     args = argv if argv is not None else sys.argv[1:]
     for path in args:
-        result = measure(path)
+        result = measure(path, fastest)
         print("%-4s STEADY %s  (%s)" % (result["verdict"], result["detail"], path))
         for g in result["glides"]:
             print("      %s-%s  %4d frames  %.2f  worst seconds %s%s"
