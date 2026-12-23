@@ -178,6 +178,9 @@ def recording_boxes(el, size, frame=None):
     return a, screen_box(size, el["to_box"], el["path"], frame) if "to_box" in el else a
 
 
+CORNERS = ("numbers", "words")     # how a recording gives its speed and clock: "4x" "0:56", or "4x speed | job time 0:56"
+
+
 def recording_problems(el, seconds, shape, frame=None):
     """Why a recording cannot be shown for `seconds`: its times, its speed, its regions. `shape` is probe()'s."""
     p = []
@@ -197,6 +200,8 @@ def recording_problems(el, seconds, shape, frame=None):
         p.append("clock_from %g must be at or before the second it starts at" % float(el["clock_from"]))
     if "clock_from" not in el and speed != 1:
         p.append("it is shown at %gx without a clock: clock_from must say when its job began" % speed)
+    if el.get("corner", CORNERS[0]) not in CORNERS:
+        p.append("corner %r is not one of: %s" % (el["corner"], ", ".join(CORNERS)))
     if ("to_box" in el) != ("zoom_t" in el):
         p.append("a zoom needs both to_box and zoom_at")
     elif "to_box" in el and el["to_box"] == el.get("from_box"):
@@ -1031,11 +1036,15 @@ class Canvas:
             return img
         said = []
         speed = float(rec.get("speed", 1.0))
+        words = rec.get("corner") == "words"        # alone, the two numbers look like a video player's own
         if speed != 1:
-            said.append(("%gx" % speed, (255, 190, 60)))
+            said.append(("%gx speed" % speed if words else "%gx" % speed, (255, 190, 60)))
         if "clock_from" in rec:
             shown = min(float(rec["end"]), float(rec["start"]) + (t - rec["t_in"]) * speed)
-            said.append((clock_text(shown - float(rec["clock_from"])), (255, 255, 255)))
+            clock = clock_text(shown - float(rec["clock_from"]))
+            said.append(("job time " + clock if words else clock, (255, 255, 255)))
+        if words and said:
+            said = [("  |  ".join(text for text, _ in said), (255, 255, 255))]      # one plate
         if upright:         # under the label: the app's own buttons are on the right, further down
             for text, colour in reversed(said):
                 x = self.tag(img, text, y + (TAG + 38 if label else 0), left=x, colour=colour) + 14
