@@ -337,25 +337,31 @@ def check(path):
 
 
 EDGE = 0.6      # seconds at each end of a move left out: the picture is fading in or out there
+MIN_MOVE = 2 * EDGE + 1.0       # a shorter move leaves less than the second a glide needs to be scored
 
 
 def check_ranges(path, ranges):
-    """(verdict, detail) for the camera moves in `ranges` [(start, end)] of a film, each cut out of the
-    finished file and measured on its own. No ranges is N/A: the film has no camera move of ours."""
+    """(verdict, detail) for the camera moves in `ranges` [(start, end)] of a film, or (start, end, (x, y, w, h))
+    for a move that fills only that part of the frame, each cut out of the
+    finished file and measured on its own. No ranges is N/A: the film has no camera move of ours. A move of
+    ours too short to measure is a SKIP: nobody looked at it, so nothing says it does not shake."""
     if not ranges:
         return "N/A", ("the film has no camera move of ours; footage keeps the movement it was filmed with, "
                        "and that is not measured - not a pass")
     worst, said = "N/A", []
-    order = ["N/A", "PASS", "WARN", "FAIL"]
+    order = ["N/A", "PASS", "WARN", "SKIP", "FAIL"]
     with tempfile.TemporaryDirectory() as tmp:
-        for n, (a, b) in enumerate(ranges):
-            if b - a < 2 * EDGE + 1.0:
-                said.append("%s-%s too short to measure" % (_clock(a), _clock(b)))
+        for n, (a, b, *part_of) in enumerate(ranges):
+            if b - a < MIN_MOVE - 0.001:
+                said.append("%s-%s SKIP: %.1f s is too short to measure, a move needs %.1f"
+                            % (_clock(a), _clock(b), b - a, MIN_MOVE))
+                worst = max(worst, "SKIP", key=order.index)
                 continue
             part = "%s/move%d.mkv" % (tmp, n)
             done = subprocess.run(budget.ffmpeg(
                 ["ffmpeg", "-v", "error", "-ss", "%.3f" % (a + EDGE), "-t", "%.3f" % (b - a - 2 * EDGE),
-                 "-i", str(path), "-an", "-c:v", "ffv1", part]), capture_output=True, text=True)
+                 "-i", str(path), "-an"] + (["-vf", "crop=%d:%d:%d:%d" % (part_of[0][2:] + part_of[0][:2])] if part_of else [])
+                + ["-c:v", "ffv1", part]), capture_output=True, text=True)
             verdict, detail = ("FAIL", "could not be cut out: " + done.stderr.strip()[-200:]) \
                 if done.returncode else check(part)
             said.append("%s-%s %s: %s" % (_clock(a), _clock(b), verdict, detail))

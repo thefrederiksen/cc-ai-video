@@ -23,7 +23,7 @@ from pathlib import Path
 from .. import targets
 from ..level import publish_chain
 from ..shell import probe
-from .job import bounds, frames_in, load
+from .job import bounds, frames_in, load, moves_in, scenes_of
 
 
 def sh(cmd):
@@ -57,26 +57,17 @@ def piece_path(folder, i):
     return folder / "pieces" / ("p%03d.mp4" % i)
 
 
-def scenes_of(folder, job):
-    """(scenes, captions) of an illustrate job, every anchor in seconds and every picture's path whole."""
-    from ..illustrate import scenes as scenelib
-    total = probe(folder / job["narration"])["duration"]
-    f = folder / job["scenes"]
-    return (scenelib.load(f, folder / job["words"] if "words" in job else None, end=total, base=folder),
-            scenelib.captions(f))
-
-
 def draw_piece(folder, job, start, end, out):
     """One piece of an illustrate job, picture only, at the target's size and its own final quality: the
     join copies the picture, so it is encoded once."""
     from ..illustrate import render as illus
     target = targets.target(job["target"])
     illus.set_size(target["width"], target["height"])
-    scenes, captions = scenes_of(folder, job)
+    scenes, captions, overlays = scenes_of(folder, job)
     # Only this piece's scenes: another pod draws the others, and their footage is not cut here.
     scenes = [s for s in scenes if s["t1"] > start and s["t0"] < end]
     illus.render(scenes, None, None, out, start, end, workers=job.get("workers", 64), captions=captions,
-                 crf=target["encode"]["crf"])
+                 crf=target["encode"]["crf"], overlays=overlays)
     shutil.rmtree(out.parent / (out.stem + ".parts"))
 
 
@@ -143,12 +134,20 @@ def join(folder):
 
 
 def our_moves(folder, job):
-    """[(start, end)] of the camera moves we made: the screens. None when the whole film is ours."""
+    """[(start, end)] of the camera moves we made: over a screen, and the zooms into a recording. None when the
+    whole film is ours."""
     if job["kind"] != "illustrate":
         return None
-    scenes, _ = scenes_of(folder, job)
-    return [(el["t_in"], el.get("t_out", s["t1"])) for s in scenes for el in s["elements"]
-            if el["type"] == "screen"]
+    target = targets.target(job["target"])
+    return moves_in(scenes_of(folder, job)[0], (target["width"], target["height"]))
+
+
+def pages(folder, job):
+    """[(start, end)] of what stands still by its nature: recorded screens and tables."""
+    if job["kind"] != "illustrate":
+        return []
+    return [(el["t_in"], el.get("t_out", s["t1"])) for s in scenes_of(folder, job)[0] for el in s["elements"]
+            if el["type"] in ("recording", "table")]
 
 
 def gate(folder, job, out):
@@ -156,7 +155,7 @@ def gate(folder, job, out):
     from ..qa.run import run_checks
     t0 = time.time()
     results = run_checks(out, target=targets.target(job["target"]), script_path=folder / job["script"],
-                         moves=our_moves(folder, job), picture=job["kind"] == "illustrate")
+                         moves=our_moves(folder, job), picture=job["kind"] == "illustrate", stands=pages(folder, job))
     lines = ["%-4s %-9s %s" % (r["result"], r["check"], r["detail"]) for r in results]
     bad = [r for r in results if r["result"] in ("FAIL", "SKIP")]
     verdict = "PASS" if not bad else "FAIL"

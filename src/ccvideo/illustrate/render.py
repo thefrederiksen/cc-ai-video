@@ -52,6 +52,13 @@ FONT_FILES = {"head": "Inter-Black.ttf", "label": "Inter-SemiBold.ttf", "mono": 
 
 
 PLATE = 235          # how solid, of 255, the plate behind a caption over a page is
+PAGES = ("screen", "recording", "table")      # pictures that are themselves words to read
+TAG = 42             # the letters of a corner label, a clock and a speed
+MARKER, MARK_SECONDS = (255, 226, 74), 0.6    # the marker pen over a quote, and how long one stroke takes
+LINE_DARK = 0.86     # how much of the picture goes behind a plain line
+LINE_ROWS = 3
+TABLE_WIDE, TABLE_UPRIGHT = (150, 130, 1620, 720), (60, 380, 960, 800)      # x, y, w, h: clear of label and caption
+TABLE_SIZES = {"wide": (76, 44), "upright": (64, 38)}        # the letters: the largest, and the smallest a phone reads
 
 
 def _mix(a, b, k):
@@ -140,6 +147,114 @@ def _clip_seconds(el, scene):
     return min(el.get("t_out", scene["t1"]) + LEAVE, scene["t1"]) - el["t_in"]
 
 
+BAND = (0, 350, 1080, 900)      # x, y, w, h of the band an upright film can show a wide screen in, between tags and caption
+
+
+def view_of(el, frame=None):
+    """(x, y, w, h): the part of the frame a screen or a recording fills. All of it, or, "band" in an upright film,
+    a band across it: a desktop cut to an upright shape shows less than a third of its width."""
+    fw, fh = frame or (W, H)
+    if not el.get("band"):
+        return (0, 0, fw, fh)
+    if fh <= fw:
+        raise SystemExit("%s: a band is for an upright film" % Path(el["path"]).name)
+    return tuple(int(round(v * fw / 1080.0)) for v in BAND)
+
+
+HOLD = 1.0           # seconds a recording may stand on its last frame when its line runs a little longer
+ZOOM = 2.4           # seconds a recording's zoom takes: long enough for STEADY to measure (qa/steady.py)
+JPEGS = "%05d.jpg"
+
+
+def recording_boxes(el, size, frame=None):
+    """(from, to) camera boxes of a recording of `size`. With only from_box, or none, the camera holds still."""
+    view = view_of(el, frame)[2:]
+    a = screen_box(size, el.get("from_box"), el["path"], view)
+    return a, screen_box(size, el["to_box"], el["path"], view) if "to_box" in el else a
+
+
+def recording_problems(el, seconds, shape, frame=None):
+    """Why a recording cannot be shown for `seconds`: its times, its speed, its regions. `shape` is probe()'s."""
+    p = []
+    try:
+        start, end, speed = float(el["start"]), float(el["end"]), float(el.get("speed", 1.0))
+    except (KeyError, TypeError, ValueError):
+        return ["a recording needs start and end, in seconds of the recording"]
+    if not 0 <= start < end or end > shape["duration"] + 0.05:
+        return ["%.2f to %.2f s is not inside a recording of %.2f s" % (start, end, shape["duration"])]
+    if speed < 1:
+        p.append("speed %g: a recording is shown as it happened or faster, never slower" % speed)
+    elif abs((end - start) / speed - seconds) > (HOLD if (end - start) / speed < seconds else 1.0 / FPS + 0.001):
+        p.append("%.2f s of recording at %gx last %.2f s and the scene %.2f: the picture would %s"
+                 % (end - start, speed, (end - start) / speed, seconds,
+                    "stand still at the end" if (end - start) / speed < seconds else "stop before its end"))
+    if "clock_from" in el and not 0 <= float(el["clock_from"]) <= start:
+        p.append("clock_from %g must be a second of the recording at or before its start" % float(el["clock_from"]))
+    if ("to_box" in el) != ("zoom_t" in el):
+        p.append("a zoom needs both to_box and zoom_at")
+    elif "zoom_t" in el and not el["t_in"] - 0.001 <= el["zoom_t"] <= el["t_in"] + seconds - ZOOM + 0.001:
+        p.append("the zoom takes %g s and does not fit between %.2f and the scene's end" % (ZOOM, el["zoom_t"]))
+    try:
+        recording_boxes(el, (shape["width"], shape["height"]), frame)
+    except SystemExit as e:
+        p.append(str(e))
+    return p
+
+
+def _frame_before(src, seconds):
+    """The time of the picture that is on screen at `seconds`: the last frame at or before it. A screen
+    recorder writes no frame while nothing changes, so that can be long before."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                          "-of", "csv=p=0", str(src)], capture_output=True, text=True, check=True).stdout
+    times = [float(x.strip(",")) for x in out.split() if x.strip(",") not in ("", "N/A")]
+    before = [t for t in times if t <= seconds + 0.0005]
+    return max(before) if before else min(times)
+
+
+def prepare_recording(el, scene, n):
+    """Cut one recording into frames at the video's rate, already sped up, in the recording's own pixels:
+    only the part the camera sees, so a zoom stays as sharp as the recording is."""
+    import hashlib
+
+    from ..shell import probe
+    src = Path(el["path"])
+    if not src.exists():
+        raise SystemExit("recording %s does not exist (scene %d)" % (src, n))
+    shape = probe(src)
+    bad = recording_problems(el, el.get("t_out", scene["t1"]) - el["t_in"], shape)
+    if bad:
+        raise SystemExit("recording %s (scene %d): %s" % (src.name, n, "; ".join(bad)))
+    boxes = recording_boxes(el, (shape["width"], shape["height"]))
+    # Whole, even pixels, two to spare on each side for the resampling at the edges.
+    x, y = (max(0, int(min(b[i] for b in boxes)) - 2) // 2 * 2 for i in (0, 1))
+    w, h = (min(full - full % 2, int(math.ceil(max(b[i] for b in boxes))) + 3) // 2 * 2 - at
+            for i, full, at in ((2, shape["width"], x), (3, shape["height"], y)))
+    start, end, speed = float(el["start"]), float(el["end"]), float(el.get("speed", 1.0))
+    st = src.stat()
+    key = "|".join(str(v) for v in ("recording", src.resolve(), st.st_size, int(st.st_mtime), start, end, speed, FPS,
+                                    x, y, w, h))
+    folder = clip_cache() / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    done = folder / "frames.txt"
+    if not done.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.jpg"):
+            old.unlink()
+        seen = _frame_before(src, start)
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-ss", "%.4f" % max(0.0, seen - 0.0005), "-i", str(src), "-an", "-vf",
+               "crop=%d:%d:%d:%d,setpts=(PTS-%.4f/TB)/%.6f,fps=%d:start_time=0" % (w, h, x, y, start - seen, speed, FPS),
+               "-frames:v", str(int(math.ceil((end - start) / speed * FPS - 0.001))), "-q:v", "2", str(folder / JPEGS)]
+        print("  cutting recording %s, %.1f-%.1f s at %gx, into frames" % (src.name, start, end, speed), flush=True)
+        if subprocess.run(budget.ffmpeg(cmd)).returncode != 0:
+            raise SystemExit("ffmpeg could not cut recording %s into frames" % src)
+        count = len(list(folder.glob("*.jpg")))
+        if count == 0:
+            raise SystemExit("recording %s gave no frames from %.2fs" % (src, start))
+        done.write_text(str(count), encoding="utf-8")
+    # The recorder wrote no frame after the last change: the last one is what the screen went on showing.
+    el.update(clip_frames=str(folder), clip_count=int(done.read_text(encoding="utf-8")), boxes=[
+        [b[0] - x, b[1] - y, b[2] - x, b[3] - y] for b in boxes])
+
+
 def prepare_clips(scenes):
     """Cut every clip in the scene list into numbered frames at the video's size and rate, once.
 
@@ -149,6 +264,8 @@ def prepare_clips(scenes):
     that froze or looped where the narration did not would look like a fault."""
     for n, scene in enumerate(scenes):
         for el in scene["elements"]:
+            if el["type"] == "recording":
+                prepare_recording(el, scene, n)
             if el["type"] != "clip":
                 continue
             src = Path(el["path"])
@@ -190,8 +307,9 @@ def prepare_clips(scenes):
 
 
 class Canvas:
-    def __init__(self, brand=None, captions=()):
+    def __init__(self, brand=None, captions=(), overlays=()):
         self.captions = list(captions)
+        self.overlays = list(overlays)
         self.fonts = {}
         self.images = {}
         self.clip_last = {}
@@ -774,14 +892,141 @@ class Canvas:
         k = progress(t, el["t_in"], enter) if enter else float(t >= el["t_in"])
         if k <= 0:
             return
-        if el["path"] not in self.images:
-            self.images[el["path"]] = Image.open(el["path"]).convert("RGB")
-        src = self.images[el["path"]]
-        a, b = (screen_box(src.size, el.get(key), el["path"]) for key in ("from_box", "to_box"))
+        src = self.marked(el, t)
+        x, y, w, h = view_of(el)
+        a, b = (screen_box(src.size, el.get(key), el["path"], (w, h)) for key in ("from_box", "to_box"))
         span = max(0.1, el.get("t_out", scene["t1"]) - el["t_in"])
         m = ease_move((t - el["t_in"]) / span)
         box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
-        img.paste(Image.blend(img, src.resize((W, H), Image.BICUBIC, box=box), alpha * k))
+        under = img.crop((x, y, x + w, y + h))
+        img.paste(Image.blend(under, src.resize((w, h), Image.BICUBIC, box=box), alpha * k), (x, y))
+
+    def marked(self, el, t):
+        """The picture of a screen with its marks drawn on it as far as they have got at `t`, like a marker pen
+        over a quote. They are drawn on the picture itself, before the camera, so they move with the page."""
+        if el["path"] not in self.images:
+            self.images[el["path"]] = Image.open(el["path"]).convert("RGB")
+        src = self.images[el["path"]]
+        done = tuple((tuple(m["box"]), int(round(m["box"][2] * ease((t - m["t_in"]) / MARK_SECONDS))))
+                     for m in el.get("marks", []) if t > m["t_in"])
+        if not any(w for _, w in done):
+            return src
+        last = self.clip_last.get(("marked", el["path"]))
+        if last and last[0] == done:
+            return last[1]
+        out = src.copy()
+        for (x, y, _, h), w in done:
+            if w <= 0:
+                continue
+            part = src.crop((int(x), int(y), int(x) + w, int(y + h)))
+            arr = np.asarray(part, dtype=np.float32)
+            # On a pale page the marker takes the blue out of the white; on a dark one it lays light on the black.
+            arr = arr * (np.array(MARKER) / 255.0) if np.median(arr) > 110 else 255 - (255 - arr) * (
+                1 - np.array(MARKER) * 0.45 / 255.0)
+            out.paste(Image.fromarray(arr.astype(np.uint8)), (int(x), int(y)))
+        self.clip_last[("marked", el["path"])] = (done, out)
+        return out
+
+    def recording(self, img, d, p, el, t, alpha, scene=None):
+        """A screen recording, as it happened or sped up, seen through a camera that holds still and may zoom
+        once, on a word. It cuts in and out: a computer does not fade."""
+        n = min(el["clip_count"] - 1, max(0, int((t - el["t_in"]) * FPS + 0.001)))
+        a, b = el["boxes"]
+        m = ease_move((t - el["zoom_t"]) / ZOOM) if "zoom_t" in el else 0.0
+        box = tuple(a[i] + (b[i] - a[i]) * m for i in range(4))
+        key = ("recording", el["clip_frames"])
+        last = self.clip_last.get(key)
+        if not last or last[0] != (n, box):
+            src = Image.open(Path(el["clip_frames"]) / (JPEGS % (n + 1))).convert("RGB")
+            box_in = (max(0.0, box[0]), max(0.0, box[1]), min(float(src.width), box[2]), min(float(src.height), box[3]))
+            last = ((n, box), src.resize(view_of(el)[2:], Image.BICUBIC, box=box_in))
+            self.clip_last[key] = last
+        img.paste(last[1], view_of(el)[:2])
+
+    def table(self, img, d, p, el, t, alpha):
+        """A plain table, each row arriving on its own word, the place of the others kept free."""
+        size, cols, head_h, row_h = table_layout(el, self.font)
+        x, y, w, h = TABLE_UPRIGHT if H > W else TABLE_WIDE
+        x += (w - sum(cols)) / 2
+        y += (h - head_h - row_h * len(el["items"])) / 2
+        f, fh = self.font(size, "label"), self.font(int(size * 0.72), "label")
+        cx = x
+        for text, cw in zip(el["head"], cols):
+            d.text((cx, y), text, font=fh, fill=self.c(p, "accent", alpha))
+            cx += cw
+        d.line([(x, y + head_h - size * 0.35), (x + sum(cols), y + head_h - size * 0.35)], fill=self.c(p, "muted", alpha), width=3)
+        for n, row in enumerate(el["items"]):
+            k = progress(t, row["t_in"], 0.4)
+            if k <= 0:
+                continue
+            top, cx = y + head_h + n * row_h + (1 - k) * 18, x
+            for i, (text, cw) in enumerate(zip(row["cells"], cols)):
+                d.text((cx, top), text, font=f, fill=self.c(p, "text" if i == 0 else (205, 212, 218), alpha * k))
+                cx += cw
+            if n + 1 < len(el["items"]):
+                d.line([(x, top + row_h - size * 0.35), (x + sum(cols), top + row_h - size * 0.35)], fill=self.c(p, "rule", alpha * k), width=2)
+
+    def plate(self, img, box, radius=14):
+        mask = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius, fill=PLATE)
+        img.paste((8, 10, 14), (0, 0), mask)
+
+    def tag(self, img, text, y, left=None, right=None, colour=(255, 255, 255)):
+        """A few words on a dark plate, from `left` or up to `right`. Gives the plate's other edge."""
+        f = self.font(TAG, "label")
+        d = ImageDraw.Draw(img)
+        w = d.textlength(text, font=f) + 44
+        x = left if left is not None else right - w
+        self.plate(img, (x, y, x + w, y + TAG + 28))
+        ImageDraw.Draw(img).text((x + 22, y + 10), text, font=f, fill=colour)
+        return x + w if left is not None else x
+
+    def corners(self, img, scenes, t):
+        """What is true of the picture: its label, a recording's clock, and its speed. A recording that is
+        played faster than it happened ALWAYS says so: no scene list can leave that out."""
+        scene = next((s for s in scenes if s["t0"] <= t < s["t1"]), None)
+        label = next((o for o in self.overlays if o["type"] == "label" and o["t0"] <= t < o["t1"]), None)
+        rec = next((el for el in scene["elements"] if el["type"] == "recording" and t >= el["t_in"]), None) if scene else None
+        upright = H > W
+        banded = scene and any(el.get("band") for el in scene["elements"])
+        x, y = (60, 186 if banded else 210) if upright else (40, 36)
+        if label:
+            self.tag(img, label["text"], y, left=x)
+        if rec is None:
+            return img
+        said = []
+        speed = float(rec.get("speed", 1.0))
+        if speed != 1:
+            said.append(("%gx" % speed, (255, 190, 60)))
+        if "clock_from" in rec:
+            shown = min(float(rec["end"]), float(rec["start"]) + (t - rec["t_in"]) * speed)
+            said.append((clock_text(shown - float(rec["clock_from"])), (255, 255, 255)))
+        if upright:         # under the label: the app's own buttons are on the right, further down
+            for text, colour in reversed(said):
+                x = self.tag(img, text, y + (TAG + 38 if label or banded else 0), left=x, colour=colour) + 14
+        else:
+            x = W - 40
+            for text, colour in reversed(said):
+                x = self.tag(img, text, y, right=x, colour=colour) - 14
+        return img
+
+    def line(self, img, t):
+        """One plain line, large, over the picture that is there, darkened while the line stands. It stays when
+        the picture under it changes."""
+        lines = [o for o in self.overlays if o["type"] == "line"]
+        on = next((o for o in lines if o["t0"] <= t < o["t1"]), None)
+        if on is None:
+            return img
+        k = ease((t - on["t0"]) / 0.35)
+        dark = 1.0 if any(abs(o["t1"] - on["t0"]) < 0.05 for o in lines) else k
+        img = Image.blend(img, Image.new("RGB", img.size, (8, 10, 14)), LINE_DARK * dark)
+        f, rows, step = line_layout(on["text"], self.font)
+        y = H * (0.36 if H > W else 0.42) - step * len(rows) / 2 + (1 - k) * 18
+        lay = img.copy()
+        d = ImageDraw.Draw(lay)
+        for n, text in enumerate(rows):
+            d.text(((W - d.textlength(text, font=f)) / 2, y + n * step), text, font=f, fill=(255, 255, 255))
+        return Image.blend(img, lay, k)
 
     def caption(self, img, t, plate=False):
         """The line being spoken, drawn last and never bloomed. Along the bottom of a wide film; big,
@@ -807,10 +1052,7 @@ class Canvas:
         y = int(H * 0.66) if upright else H - 64 - step * len(lines)
         if plate:
             wide = max(d.textlength(text, font=f) for text in lines) / 2 + 36
-            mask = Image.new("L", img.size, 0)
-            ImageDraw.Draw(mask).rounded_rectangle((W / 2 - wide, y - 16, W / 2 + wide, y + step * len(lines) + 10),
-                                                   radius=18, fill=PLATE)
-            img.paste((8, 10, 14), (0, 0), mask)
+            self.plate(img, (W / 2 - wide, y - 16, W / 2 + wide, y + step * len(lines) + 10), radius=18)
         for n, text in enumerate(lines):
             x = (W - d.textlength(text, font=f)) / 2
             d.text((x, y + n * step), text, font=f, fill=(255, 255, 255), stroke_width=7 if upright else 4,
@@ -820,8 +1062,8 @@ class Canvas:
     # ------------------------------------------------------------------ frame
 
     def frame(self, scenes, t):
-        page = any(s["t0"] <= t < s["t1"] and any(el["type"] == "screen" for el in s["elements"]) for s in scenes)
-        return self.caption(self.picture(scenes, t), t, plate=page)
+        page = any(s["t0"] <= t < s["t1"] and any(el["type"] in PAGES for el in s["elements"]) for s in scenes)
+        return self.caption(self.corners(self.line(self.picture(scenes, t), t), scenes, t), t, plate=page)
 
     def picture(self, scenes, t):
         scene = next((s for s in scenes if s["t0"] <= t < s["t1"]), None)
@@ -847,10 +1089,13 @@ class Canvas:
                 self.image(img, d, p, el, t, a, scene)
                 d = ImageDraw.Draw(img)
                 has_image = True
-            elif el["type"] == "screen":
-                self.screen(img, d, p, el, t, a, scene)
+            elif el["type"] in ("screen", "recording"):
+                getattr(self, el["type"])(img, d, p, el, t, a, scene)
                 d = ImageDraw.Draw(img)
                 has_image = True
+            elif el["type"] == "table":
+                self.table(img, d, p, el, t, a)
+                has_image = True        # words to read: the frame is not pushed in on them
             elif el["type"] == "clip":
                 self.clip(img, d, p, el, t, a, scene)
                 d = ImageDraw.Draw(img)
@@ -865,7 +1110,7 @@ class Canvas:
                 cw, ch = W / z, H / z
                 img = img.crop((int((W - cw) / 2), int((H - ch) / 2), int((W + cw) / 2), int((H + ch) / 2))).resize((W, H), Image.BILINEAR)
         # A page is mostly white: its glow would wash the black words off it.
-        if not scene.get("bloom", all(el["type"] != "screen" for el in scene["elements"])):
+        if not scene.get("bloom", all(el["type"] not in PAGES for el in scene["elements"])):
             return img
         return self.bloom(img, scene.get("bg", "dark"))
 
@@ -880,6 +1125,52 @@ class Canvas:
         glow = np.asarray(glow.resize((W, H), Image.BILINEAR)).astype(np.float32)
         out = np.asarray(img).astype(np.float32) + glow * (0.55 if bg == "dark" else 0.0)
         return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
+def clock_text(seconds):
+    s = int(max(0.0, seconds) + 0.001)
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
+
+
+def _font(size, kind):
+    return ImageFont.truetype(FONT_DIR / FONT_FILES[kind], size)
+
+
+def line_layout(text, font=_font, frame=None):
+    """(font, rows, step) of a plain line; SystemExit when it needs more rows than a glance takes."""
+    fw, fh = frame or (W, H)
+    size = 88 if fh > fw else 92
+    f, room, rows, row = font(size, "head"), fw - (140 if fh > fw else 360), [], ""
+    for word in text.split():
+        trial = (row + " " + word).strip()
+        if row and f.getlength(trial) > room:
+            rows.append(row)
+            row = word
+        else:
+            row = trial
+    rows.append(row)
+    if len(rows) > (LINE_ROWS + 1 if fh > fw else LINE_ROWS) or max(f.getlength(r) for r in rows) > room:
+        raise SystemExit("the line %r is too long to read at a glance" % text)
+    return f, rows, int(size * 1.22)
+
+
+def table_layout(el, font=_font, frame=None):
+    """(letter size, column widths, head height, row height): the largest letters the frame holds. SystemExit when
+    even the smallest a phone can read do not fit."""
+    fw, fh = frame or (W, H)
+    head, rows = el["head"], [r["cells"] for r in el["items"]]
+    if not head or not rows or any(len(r) != len(head) for r in rows):
+        raise SystemExit("a table needs a head and rows of as many cells")
+    room_w, room_h = (TABLE_UPRIGHT if fh > fw else TABLE_WIDE)[2:]
+    big, small = TABLE_SIZES["upright" if fh > fw else "wide"]
+    for size in range(big, small - 1, -2):
+        f, fhd = font(size, "label"), font(int(size * 0.72), "label")
+        cols = [max([fhd.getlength(head[i])] + [f.getlength(r[i]) for r in rows]) + size * 1.1 for i in range(len(head))]
+        cols[-1] -= size * 1.1
+        head_h, row_h = size * 1.7, size * 1.9
+        if sum(cols) <= room_w and head_h + row_h * len(rows) <= room_h:
+            return size, cols, head_h, row_h
+    raise SystemExit("the table %r is too wide or too long to read: fewer words, columns or rows" % (head,))
 
 
 def ease_move(k):
@@ -907,9 +1198,9 @@ def screen_box(size, region, name, frame=None):
 
 def _encode_chunk(job):
     """Render frames [first, last) of the job to a video-only file. Runs in a worker process."""
-    scenes, start, first, last, fps, path, threads, size, captions, crf = job
+    scenes, start, first, last, fps, path, threads, size, captions, crf, overlays = job
     set_size(*size)
-    canvas = Canvas(captions=captions)
+    canvas = Canvas(captions=captions, overlays=overlays)
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "%dx%d" % (W, H), "-r", str(fps), "-i", "-",
            # Near-lossless: these parts are an intermediate. Every later step (captions, the
@@ -936,7 +1227,7 @@ def _encode_chunk(job):
     return path
 
 
-def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1, captions=(), crf=10):
+def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1, captions=(), crf=10, overlays=()):
     """Encode [start, end) of the narration with the narration under it. `audio` None writes the
     picture alone. `crf` 10 is near-lossless, for a file that is encoded again; a caller whose file
     is the finished picture passes its target's own.
@@ -960,7 +1251,7 @@ def render(scenes, brand, audio, out, start, end, fps=FPS, workers=1, captions=(
     # x264 takes threads for the whole machine in every process.
     threads = budget.encoder_threads(workers)
     jobs = [(scenes, start, bounds[n], bounds[n + 1], fps, work / ("part-%03d.mp4" % n), threads, (W, H),
-             list(captions), crf) for n in range(workers)]
+             list(captions), crf, list(overlays)) for n in range(workers)]
     print("  %d frames in %d run(s)" % (frames, workers), flush=True)
     if workers == 1:
         parts = [_encode_chunk(jobs[0])]

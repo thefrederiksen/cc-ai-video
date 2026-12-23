@@ -113,6 +113,18 @@ def score(busy, diff, still_stretch=STILL_STRETCH):
     }
 
 
+def frozen(still, stands):
+    """Of the still stretches of a film, those that are a fault: FROZEN_STRETCH of footage, or STILL_STRETCH of
+    anything. `stands` [(start, end)] is where a page to read is on screen."""
+    out = []
+    for r in still:
+        a, b = r["at"], r["at"] + r["seconds"]
+        read = sum(max(0.0, min(b, e) - max(a, s)) for s, e in stands)
+        if r["seconds"] >= STILL_STRETCH or r["seconds"] - read >= FROZEN_STRETCH:
+            out.append(r)
+    return out
+
+
 def clock(s):
     return "%d:%04.1f" % (int(s // 60), s % 60)
 

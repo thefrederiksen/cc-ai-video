@@ -181,13 +181,15 @@ def tail_check(video, expected, model, fade, vocabulary=(), seconds=TAIL_SECONDS
 
 
 def run_checks(video, target=None, script_path=None, brand=None, speech=True,
-               model="base.en", words_policy="default", fade=None, steady=True, moves=None, picture=False):
+               model="base.en", words_policy="default", fade=None, steady=True, moves=None, picture=False,
+               stands=()):
     """Run the gate. Returns a list of {check, result, detail}.
 
     moves: [(start, end)] seconds of the camera moves WE made, when the rest of the picture is filmed
     footage. A hand that held a camera is not our camera, and no rebuild changes it, so STEADY measures
     those moves and says so. None measures the whole file. picture: also run PICTURE, for a film whose
-    every second must show something that moves."""
+    every second must show something that moves. stands: [(start, end)] seconds of recorded screens and
+    tables, which may stand still longer than footage while somebody reads them."""
     video = Path(video)
     if not video.exists():
         raise SystemExit("no such file: %s" % video)
@@ -253,14 +255,16 @@ def run_checks(video, target=None, script_path=None, brand=None, speech=True,
         from . import picture as pic
         try:
             seen = pic.score(*pic.measure(video), still_stretch=pic.FROZEN_STRETCH)
+            seen["still"] = pic.frozen(seen["still"], stands)
         except SystemExit as e:
             record("PICTURE", False, str(e))
         else:
             bad = ["%s %s for %.1fs" % (word, pic.clock(r["at"]), r["seconds"])
                    for key, word in (("empty", "empty at"), ("thin", "almost empty at"), ("still", "frozen at"))
                    for r in seen[key]]
-            record("PICTURE", not bad, "; ".join(bad) or "%.1fs looked at: never empty for %gs, never frozen for %gs"
-                   % (seen["duration"], pic.EMPTY_STRETCH, pic.FROZEN_STRETCH))
+            record("PICTURE", not bad, "; ".join(bad) or "%.1fs looked at: never empty for %gs, never frozen for %gs%s"
+                   % (seen["duration"], pic.EMPTY_STRETCH, pic.FROZEN_STRETCH,
+                      ", a page to read never for %gs" % pic.STILL_STRETCH if stands else ""))
 
     # DRIFT - the audio and video run for the same length.
     if shape["audio_duration"] is not None:

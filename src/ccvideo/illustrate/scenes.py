@@ -18,7 +18,18 @@ element leaves on. `leave` on a scene is how long it takes to clear (0: a hard c
 keeps its bright parts from glowing.
 
 "captions" beside "scenes", when there are any: [{"t0", "t1", "text"}], in seconds, drawn over
-everything (captions() reads them).
+everything (captions() reads them). "overlays" in the same way: [{"type", "t0", "t1", "text"}], a "label" in
+the top corner, or a "line", one plain line over the darkened picture, which stays when the picture changes.
+
+Pictures that are words to read:
+  {"type": "screen", "path", "from_box", "to_box", "marks": [{"at", "box": [x, y, w, h]}]}
+      a still of a page; a mark is drawn over a quote like a marker pen, one box a row of its text
+  {"type": "recording", "path", "start", "end", "speed", "from_box", "to_box", "zoom_at", "clock_from"}
+      seconds start to end of a screen recording. A speed over 1 is always shown ("8x"); clock_from is the second
+      of the recording at which its clock reads 0:00. The camera holds from_box and goes to to_box on zoom_at
+  {"type": "table", "head": [...], "items": [{"at", "cells": [...]}]}
+Boxes are in the picture's own pixels, a camera's as [x, y, width]; the height follows the frame's shape, or, with
+"band": true in an upright film, that of a band across it (render.BAND).
 """
 
 import json
@@ -68,6 +79,22 @@ def captions(path):
     return lines
 
 
+OVERLAYS = ("label", "line")
+
+
+def overlays(path):
+    """The labels and plain lines of a scene list, in order; two of one kind at once are an error."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8")).get("overlays", [])
+    ends = {}
+    for n, o in enumerate(rows):
+        if o.get("type") not in OVERLAYS or not str(o.get("text", "")).strip() or not o["t1"] > o["t0"]:
+            raise SystemExit("overlay %d is not a label or a line with words and a time: %r" % (n, o))
+        if o["t0"] < ends.get(o["type"], 0.0) - 0.001:
+            raise SystemExit("overlay %d, a %s, starts at %.2fs, before the one ahead of it ends" % (n, o["type"], o["t0"]))
+        ends[o["type"]] = o["t1"]
+    return rows
+
+
 def load(path, words_file, start=0.0, end=None, base=None):
     """The scene list with every anchor turned into seconds, scenes in time order. words_file None:
     every anchor is a number. base: the folder a relative picture path is read against."""
@@ -90,10 +117,10 @@ def load(path, words_file, start=0.0, end=None, base=None):
             for part in el.get("parts", []):
                 part["t_in"] = anchors.resolve(part["at"], t0 - 0.3, part.get("delay", 0.0)) \
                     if "at" in part else el["t_in"]
-            for item in el.get("items", []):
+            for item in el.get("items", []) + el.get("marks", []):
                 item["t_in"] = anchors.resolve(item["at"], t0 - 0.3, item.get("delay", 0.0)) \
                     if "at" in item else el["t_in"]
-            for key in ("lit_at", "move_at", "stamp_at"):
+            for key in ("lit_at", "move_at", "stamp_at", "zoom_at"):
                 if key in el:
                     el[key.replace("_at", "_t")] = anchors.resolve(el[key], t0 - 0.3)
             elements.append(el)
@@ -119,6 +146,8 @@ def is_minor(el):
 def first_shown(el):
     """When an element first puts something on screen: a text element with its first part, a
     list or a bar chart with its first item - not the moment the empty container is anchored."""
+    if el["type"] == "table":       # its head is there from the start
+        return el["t_in"]
     pieces = [x["t_in"] for x in el.get("parts", []) + el.get("items", [])]
     return min(pieces) if pieces else el["t_in"]
 
