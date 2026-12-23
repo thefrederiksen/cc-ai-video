@@ -96,12 +96,16 @@ def begin(folder, job, retry=False):
     st.setdefault("gpu_waited", 0.0)             # a state begun before 22 Dec 2026 has none of these
     st.setdefault("duds", 0)
     st.setdefault("gpu_wait_minutes", float(job.get("gpu_wait_minutes", GPU_WAIT_MINUTES)))
-    now = fingerprint(folder, job)
-    if st.setdefault("inputs", now) != now:
+    # Such a state does not say which files it was made from either, and that has no default: taking today's files
+    # for them handed an old film back for new ones. Unknown is treated as changed.
+    known = "inputs" in st
+    if not known or st["inputs"] != fingerprint(folder, job):
         if live(st):
-            raise SystemExit("the files of %s changed while its pods are working on the old ones: "
-                             "`ccvideo cube stop %s`, then submit again" % (st["job"], folder))
-        pods.say("the job's files changed since its last try (%s): starting afresh" % st["phase"])
+            raise SystemExit(("the files of %s changed while its pods are working on the old ones: " if known else
+                              "%s does not say which files its pods are working on (begun by an older ccvideo): ")
+                             % st["job"] + "`ccvideo cube stop %s`, then submit again" % folder)
+        pods.say(("the job's files changed since its last try (%s): starting afresh" if known else
+                  "the job's last try (%s) does not say which files it was made from: starting afresh") % st["phase"])
         set_aside(folder, st)
         return plan(folder, job)
     if st["phase"] == "failed" and retry:

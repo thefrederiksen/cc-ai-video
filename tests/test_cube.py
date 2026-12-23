@@ -316,3 +316,49 @@ def test_files_changed_while_pods_work_are_refused(working, clock, folder, monke
     (folder / "page.html").write_text("<html>new</html>")
     with pytest.raises(SystemExit, match="cube stop"):
         submit.submit(folder)
+
+
+@pytest.fixture
+def older(working, clock, folder):
+    """A job an older ccvideo tried: its state has none of the fields added on 22 Dec 2026, `inputs` among them."""
+    def make(gate):
+        fake = working(FakeRunPod(), gate=gate)
+        submit.submit(folder)
+        st = state(folder)
+        for k in ("inputs", "gpu_waited", "duds", "gpu_wait_minutes"):
+            st.pop(k)
+        submit.state_path(folder).write_text(json.dumps(st))
+        working(fake, gate=0)
+        fake.asked.clear()
+        return fake
+    return make
+
+
+def test_a_passed_job_that_does_not_say_what_it_was_made_from_never_hands_back_its_old_film(older, folder, capsys):
+    fake = older(gate=0)
+    (folder / "t.mp4").write_text("the old film")
+    (folder / "page.html").write_text("<html>new</html>")
+    assert submit.submit(folder) == 0
+    assert (folder / "t.mp4").read_text() == "x" and fake.asked, "it was made again, not handed back"
+    assert "does not say which files it was made from: starting afresh" in capsys.readouterr().out
+    assert "inputs" in state(folder) and len(list((folder / "cube").glob("state-*.json"))) == 1
+
+
+def test_a_failed_job_that_does_not_say_what_it_was_made_from_keeps_no_piece_on_a_retry(older, folder, monkeypatch):
+    older(gate=1)
+    piece = folder / "cube" / "pieces" / "p000.mp4"
+    piece.write_text("the old piece")
+    (folder / "page.html").write_text("<html>new</html>")
+    assert submit.submit(folder, retry=True) == 0
+    assert piece.read_text() == "x"
+
+
+def test_a_job_that_does_not_say_what_its_live_pods_are_working_on_is_refused_and_can_be_stopped(older, folder):
+    fake = older(gate=0)
+    st = state(folder)
+    st["phase"], st["pods"][0]["status"] = "capture", "capturing"
+    submit.state_path(folder).write_text(json.dumps(st))
+    with pytest.raises(SystemExit, match="does not say which files .* cube stop"):
+        submit.submit(folder)
+    assert fake.asked == [] and "inputs" not in state(folder)
+    assert submit.stop(folder) == 0 and submit.submit(folder) == 0
